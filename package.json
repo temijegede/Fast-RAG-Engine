@@ -1,0 +1,34 @@
+{
+  "name": "fast-rag-engine",
+  "version": "0.1.0",
+  "description": "Voice RAG engine: speech -> retrieve over your docs/portfolio -> grounded Claude answer, in under 5 seconds.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "node dist/server.js",
+    "build": "tsc",
+    "ingest": "tsx ingest/index.ts",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.40.0",
+    "@deepgram/sdk": "^3.9.0",
+    "@fastify/websocket": "^11.0.0",
+    "@lancedb/lancedb": "^0.15.0",
+    "dotenv": "^16.4.0",
+    "fastify": "^5.2.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.0",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}

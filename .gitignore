@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Data: ignore everything except the committed sample corpus
+data/*
+!data/sample/
+!data/sample/**
+
+# Generated vector index / caches / models
+**/*.lance
+.lancedb/
+.cache/
+models/
+
+# Logs & OS cruft
+*.log
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
