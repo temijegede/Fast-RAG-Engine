@@ -1,9 +1,9 @@
 # Fast-RAG-Engine — Architecture Spec
 
-**Goal:** Speak naturally → speech is transcribed → the query runs against a RAG index built from your documentation + portfolio → Claude answers from the retrieved context → **end-to-end answer in under 5 seconds.**
+**Goal:** Capture audio from speakers or mic → speech is transcribed → the query runs against a RAG index built from your documentation + portfolio → Claude answers from the retrieved context → **end-to-end answer in under 5 seconds.**
 
 **Author:** temijeargz@gmail.com
-**Created:** 2026-12-06 · **Updated:** 2026-12-09
+**Created:** 2026-12-06 · **Updated:** 2026-12-17
 **Repo:** https://github.com/temijegede/Fast-RAG-Engine (public)
 
 ---
@@ -43,12 +43,12 @@ The repository is scaffolded, pushed, and its toolchain verified. Core retrieval
 - ✅ Dependencies installed and locked (`package-lock.json`); `npm audit` → **0 vulnerabilities**.
 - ✅ Scaffold in place: Fastify server (`/ask` SSE + `/voice` WebSocket), config, ingestion (`load` + heading-aware `chunk`), Claude streaming call with prompt caching, Biome config, Vitest test (passing).
 
-**Not yet implemented (`TODO` in code)**
-- ⏳ `embedQuery` / `retrieve` — [`src/rag.ts`](src/rag.ts)
-- ⏳ Deepgram live STT session — [`src/stt.ts`](src/stt.ts)
-- ⏳ embed + upsert into the vector index — [`ingest/index.ts`](ingest/index.ts)
+- ✅ Ingest + retrieve (§9 step 1): local `all-MiniLM-L6-v2` embeddings ([`src/embed.ts`](src/embed.ts)), LanceDB write in [`ingest/index.ts`](ingest/index.ts), cosine top-k search in [`src/rag.ts`](src/rag.ts), `npm run search` CLI.
 
-Next milestone: **§9, step 1** — ingest + retrieve, text-only.
+**Not yet implemented (`TODO` in code)**
+- ⏳ Local whisper STT — [`src/stt.ts`](src/stt.ts)
+
+Next milestone: **§9, step 2** — add Claude streaming to the text path.
 
 ---
 
@@ -57,14 +57,15 @@ Next milestone: **§9, step 1** — ingest + retrieve, text-only.
 | Layer | Choice | Why |
 |---|---|---|
 | Runtime / orchestration | **Node.js 20+ / TypeScript**, async, streaming | You own the loop; first-class SDKs; no workflow-engine overhead |
-| HTTP + streaming | **Fastify** — SSE for the answer, WebSocket for the mic | Fast, minimal, native streaming |
-| Speech-to-text | **Deepgram streaming** (or Groq `whisper-large-v3-turbo`) | Partial + final transcripts; finalizes ~300–800 ms after you stop talking |
-| Embeddings | **Voyage AI `voyage-3.5`** (cloud) or a local model | Voyage is Anthropic's recommended embedding family; local removes a network hop |
+| HTTP + streaming | **Fastify** — SSE for the answer, WebSocket for audio | Fast, minimal, native streaming |
+| Audio capture | **`getDisplayMedia({ audio: true })`** in Chrome; mic fallback via `getUserMedia` | Cross-platform speaker capture with a push-to-listen button; no native dependencies |
+| Speech-to-text | **whisper.cpp** via `whisper-node` (local) | Free, no API key; batch transcription triggered on button release; ~0.5–1.5 s per utterance |
+| Embeddings | **`all-MiniLM-L6-v2`** via `@huggingface/transformers` (local, ONNX) | Free, no API key, ~10–30 ms per query, 384-dim vectors; runs in-process in Node |
 | Vector store | **LanceDB** (embedded) or Qdrant (local Docker) | For a personal corpus, an embedded store retrieves in 10–50 ms |
 | LLM | **Claude Haiku 5.5** (`claude-haiku-5-5`) | Lowest latency + cheapest Claude; plenty capable for grounded Q&A over your own docs |
 | Optional TTS | Deepgram Aura / ElevenLabs Flash | Only if you want a spoken reply too |
 
-**Quality upgrade path:** swap the LLM to `claude-sonnet-5-5`, or `claude-opus-5-5` (optionally with `speed: "fast"`), when answer quality matters more than the last second of latency.
+**Quality upgrade path:** swap the LLM to `claude-sonnet-5-5`, or `claude-opus-5-5` (optionally with `speed: "fast"`), when answer quality matters more than the last second of latency. For embeddings, upgrade to Voyage AI `voyage-3.5` if retrieval quality needs a boost on a larger or more nuanced corpus. For STT, upgrade to Deepgram streaming for lower latency and real-time partial transcripts.
 
 ---
 
@@ -74,13 +75,13 @@ The clock the user *feels* is **time-to-first-word of the answer**, not time-to-
 
 | Stage | Target | Notes |
 |---|---|---|
-| Finalize transcript after you stop speaking | 300–800 ms | Streaming STT with endpointing; use interim results |
-| Embed the query | 30–100 ms | Local ≈ 10–30 ms; Voyage API ≈ 60–120 ms |
+| Transcribe after button release | 500–1500 ms | Local whisper.cpp batch; duration depends on utterance length |
+| Embed the query | 10–30 ms | Local `all-MiniLM-L6-v2` via ONNX; no network hop |
 | Vector retrieval (top-k) | 10–50 ms | Small corpus in a local store |
 | LLM time-to-first-token | 300–700 ms | Haiku 5.5, streaming, short grounded prompt |
 | LLM stream to a complete short answer | 1–2.5 s | Depends on answer length |
-| **Total to first printed/spoken word** | **~1–1.8 s** | Comfortably inside 5 s |
-| **Total to full answer** | **~2.5–4.5 s** | Still inside 5 s for normal-length answers |
+| **Total to first printed/spoken word** | **~1.2–2.5 s** | Inside 5 s |
+| **Total to full answer** | **~3–5 s** | Tight but within budget for normal-length answers |
 
 **Budget killers to avoid**
 - Non-streaming LLM calls (you wait for the whole answer before anything appears).
@@ -99,7 +100,7 @@ docs + portfolio (md, pdf, html, code)
         │
    load & clean  ──►  chunk (~400–800 tokens, ~15% overlap)
         │
-   embed each chunk (Voyage / local)
+   embed each chunk (all-MiniLM-L6-v2, local ONNX)
         │
    upsert into vector store with metadata
         (source, title, section, type)
@@ -112,7 +113,9 @@ docs + portfolio (md, pdf, html, code)
 ### 5.2 Query pipeline (online, the hot path)
 
 ```
-mic → streaming STT → final transcript
+[hold-to-listen] → capture audio (speaker via getDisplayMedia / mic via getUserMedia)
+        │
+   [release] → send complete audio → whisper.cpp batch transcription → transcript
         │
    embed query
         │
@@ -122,6 +125,19 @@ mic → streaming STT → final transcript
         │
    Claude (streaming) → tokens → screen (and optional TTS)
 ```
+
+#### Audio capture modes
+
+The browser client supports two capture sources, toggled in the UI:
+
+| Mode | API | Use case |
+|---|---|---|
+| **Speaker** (default) | `getDisplayMedia({ audio: true })` | Capture audio from a browser tab (e.g. a video call); isolates remote speaker — your own mic is not mixed in |
+| **Mic** (fallback) | `getUserMedia({ audio: true })` | Speak your own question directly |
+
+A **hold-to-listen** button controls capture: hold to record, release to submit. On release the complete audio is sent to the server, which runs it through whisper.cpp as a single batch. The button is the utterance boundary — no VAD or silence detection needed. The toggle and button live in the browser client; the server and STT pipeline are source-agnostic — they receive audio over the same WebSocket regardless of capture mode.
+
+> **Browser requirement:** `getDisplayMedia` with audio is supported in Chrome/Chromium (desktop). Firefox and Safari have limited or no support for system audio capture. Target Chrome as the primary client.
 
 Exposed by the service as two endpoints ([`src/server.ts`](src/server.ts)):
 - `GET /ask?q=...` → Server-Sent Events stream of answer tokens (the testable text path).
@@ -170,20 +186,23 @@ Fast-RAG-Engine/
 ├── .github/workflows/ci.yml
 ├── src/                         # hot path
 │   ├── server.ts                # Fastify: SSE /ask + WebSocket /voice
-│   ├── stt.ts                   # streaming STT client            (TODO)
-│   ├── rag.ts                   # embed query + retrieve          (TODO)
+│   ├── stt.ts                   # local whisper STT               (TODO)
+│   ├── embed.ts                 # local embedding model (shared with ingest)
+│   ├── rag.ts                   # embed query + retrieve
 │   ├── llm.ts                   # Claude streaming call
+│   ├── search-cli.ts            # `npm run search -- "question"`
 │   └── config.ts                # env-driven config
 ├── ingest/                      # offline pipeline
 │   ├── load.ts                  # read docs/portfolio
 │   ├── chunk.ts                 # heading-aware chunking
-│   └── index.ts                 # embed + upsert                  (TODO)
+│   └── index.ts                 # embed + write LanceDB table
 ├── data/
 │   ├── sample/                  # committed sample corpus
 │   ├── docs/                    # your documentation   (gitignored)
 │   └── portfolio/               # your portfolio       (gitignored)
 └── tests/
-    └── chunk.test.ts            # Vitest
+    ├── chunk.test.ts            # Vitest
+    └── rag.test.ts              # embed + retrieve ranking
 ```
 
 ---
@@ -222,8 +241,8 @@ Required env vars (documented in `.env.example`, never commit real values):
 
 ```
 ANTHROPIC_API_KEY=        # or use `ant auth login`
-DEEPGRAM_API_KEY=         # if using Deepgram STT
-VOYAGE_API_KEY=           # if using Voyage embeddings (omit for a local model)
+DEEPGRAM_API_KEY=         # only if upgrading to Deepgram streaming STT (not needed for default local whisper)
+VOYAGE_API_KEY=           # only if upgrading to Voyage embeddings (not needed for default local model)
 ```
 
 ### 8.4 Local setup
@@ -233,7 +252,8 @@ nvm install 20 && nvm use 20     # Node via nvm (no sudo)
 npm install                      # install + lock dependencies
 cp .env.example .env             # then fill in keys
 
-npm run ingest                   # build the index from data/
+npm run ingest                   # build the index from data/ (first run downloads the ~90 MB embedding model)
+npm run search -- "question"     # check which chunks a query retrieves
 npm run dev                      # start the service (tsx watch)
 npm test                         # run Vitest
 ```
@@ -257,9 +277,9 @@ npm test                         # run Vitest
 | # | Milestone | Status |
 |---|---|---|
 | 0 | Repo scaffold, toolchain, CI, passing test | ✅ done |
-| 1 | **Ingest + retrieve, text only** — index `data/`, query by typing, verify retrieval returns the right chunks | ⏳ next |
-| 2 | **Add Claude, streaming** — type a question → grounded streamed answer; measure TTFT | ◻ |
-| 3 | **Add streaming STT** — replace typed input with the mic; measure finalize latency | ◻ |
+| 1 | **Ingest + retrieve, text only** — index `data/`, query by typing, verify retrieval returns the right chunks | ✅ done |
+| 2 | **Add Claude, streaming** — type a question → grounded streamed answer; measure TTFT | ⏳ next |
+| 3 | **Add local STT + browser audio capture** — whisper.cpp via `whisper-node`, hold-to-listen button, `getDisplayMedia` / `getUserMedia`; measure transcription latency | ◻ |
 | 4 | **Measure the full loop** against the 5-second budget; trim `topK` / context / `max_tokens` | ◻ |
 | 5 | *(Optional)* **TTS** for a spoken reply | ◻ |
 | 6 | *(Optional)* **n8n** auto-reindex flow when docs/portfolio change | ◻ |
@@ -283,9 +303,10 @@ So: **custom Fastify service for the real-time path, n8n (optional) for ingestio
 
 ## 11. Alternatives at a glance
 
-- **Fully local / offline:** local embeddings + LanceDB + local STT (`whisper.cpp`) + Claude via API. Removes all network hops except the LLM.
+- **Fully local / offline:** local embeddings (default) + LanceDB + local whisper.cpp (default) + Claude via API. Already local for embeddings, vector store, and STT; only the LLM requires network.
 - **Lowest-effort managed:** Pinecone / Weaviate Cloud + Deepgram + Claude. More SaaS, less to run.
-- **Groq for STT:** `whisper-large-v3-turbo` on Groq is extremely fast if you prefer batch-per-utterance over true streaming.
+- **Deepgram streaming STT:** upgrade path for lower latency (~300–800 ms) and real-time partial transcripts; requires API key.
+- **Groq for STT:** `whisper-large-v3-turbo` on Groq is extremely fast if you prefer a cloud batch alternative to local whisper.
 
 ---
 
@@ -295,8 +316,10 @@ So: **custom Fastify service for the real-time path, n8n (optional) for ingestio
 - **Runtime:** Node.js / TypeScript (not Python).
 - **Repo:** public; personal corpus kept out of git, `data/sample/` committed.
 - **Default LLM:** Claude Haiku 5.5, streaming, with prompt caching.
+- **Audio capture:** browser-based via `getDisplayMedia` (speaker) / `getUserMedia` (mic) with push-to-listen. Chrome is the primary client. No native/desktop audio loopback dependencies.
+- **Embeddings:** local `all-MiniLM-L6-v2` via `@huggingface/transformers` (ONNX). Free, no API key, ~80 MB model cached on first run. Voyage API available as a quality upgrade path.
+- **STT:** local whisper.cpp via `whisper-node`. Batch transcription triggered on hold-to-listen button release — no VAD, no streaming, no API key. Deepgram streaming available as a latency upgrade path.
 
 **Still open**
 1. **Spoken reply, or text on screen enough?** (TTS adds ~200–500 ms if spoken.)
-2. **Local vs. cloud for embeddings/vector store?** (Portfolio privacy vs. setup simplicity.)
-3. **Corpus size?** If small (dozens of docs), the embedded LanceDB store is plenty and simplest.
+2. **Corpus size?** If small (dozens of docs), the embedded LanceDB store is plenty and simplest.

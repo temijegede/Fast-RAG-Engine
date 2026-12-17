@@ -1,44 +1,81 @@
+/**
+ * Retrieval: question text -> the most relevant chunks from the corpus.
+ *
+ * Flow:  question --embed--> query vector --vector search--> top-k chunks
+ *
+ * The LanceDB table searched here is built offline by `npm run ingest`
+ * (ingest/index.ts). If the table doesn't exist yet, run ingest first.
+ */
+import { type Table, connect } from "@lancedb/lancedb";
 import { config } from "./config.js";
+import { embed } from "./embed.js";
 
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/** A chunk returned by search, ready to be placed in the LLM prompt. */
 export interface RetrievedChunk {
   text: string;
+  /** File the chunk came from, used for citations ("from your resume..."). */
   source: string;
+  /** Nearest heading above the chunk, if the document had one. */
   section?: string;
+  /** Cosine similarity to the query: 1 = identical meaning, ~0 = unrelated. */
   score: number;
 }
 
+// ---------------------------------------------------------------------------
+// Vector store connection
+// ---------------------------------------------------------------------------
+
+// Opened once and reused, so each query skips the connect/open cost.
+let table: Promise<Table> | undefined;
+
+function getTable(): Promise<Table> {
+  table ??= connect(config.retrieval.lancedbPath).then((db) =>
+    db.openTable(config.retrieval.tableName),
+  );
+  return table;
+}
+
+// ---------------------------------------------------------------------------
+// Embedding + search
+// ---------------------------------------------------------------------------
+
 /**
- * Embed a single piece of text (the query, at request time).
- * Keep this hot-path cheap: embed ONLY the query, never the corpus.
- *
- * TODO: implement providers.
- *  - "voyage": POST https://api.voyageai.com/v1/embeddings { model, input, input_type: "query" }
- *  - "local":  a local embedding model (e.g. fastembed-js / transformers.js)
+ * Embed the user's question. On the hot path we embed ONLY the query —
+ * the corpus was already embedded at ingest time.
  */
 export async function embedQuery(text: string): Promise<number[]> {
-  if (config.embeddings.provider === "voyage") {
-    // TODO: real Voyage call. Placeholder keeps the type honest.
-    throw new Error("embedQuery(voyage) not implemented yet");
-  }
-  throw new Error("embedQuery(local) not implemented yet");
+  const [vector] = await embed([text]);
+  return vector;
 }
 
 /**
- * Vector search against the local LanceDB index.
- * TODO: open table at config.retrieval.lancedbPath and run a top-k search.
+ * Find the `topK` chunks whose vectors are closest to the query vector.
  */
 export async function retrieve(
   queryVector: number[],
   topK: number = config.retrieval.topK,
 ): Promise<RetrievedChunk[]> {
-  // TODO: const db = await lancedb.connect(config.retrieval.lancedbPath);
-  //       const table = await db.openTable(config.retrieval.tableName);
-  //       return table.search(queryVector).limit(topK).toArray();
-  throw new Error("retrieve() not implemented yet");
+  const rows = await (await getTable())
+    .vectorSearch(queryVector)
+    .distanceType("cosine") // matches the normalized vectors from embed()
+    .limit(topK)
+    .toArray();
+
+  return rows.map((row) => ({
+    text: row.text,
+    source: row.source,
+    // Ingest stores "" for "no heading"; turn that back into undefined.
+    section: row.section || undefined,
+    // LanceDB returns cosine *distance* (0 = identical); flip it to similarity.
+    score: 1 - row._distance,
+  }));
 }
 
-/** Convenience: query text -> grounded context chunks. */
+/** Convenience: question text -> grounded context chunks, in one call. */
 export async function search(query: string): Promise<RetrievedChunk[]> {
-  const vector = await embedQuery(query);
-  return retrieve(vector);
+  return retrieve(await embedQuery(query));
 }
