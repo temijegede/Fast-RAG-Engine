@@ -1,13 +1,37 @@
+/**
+ * Centralized config, read once from the environment (.env via dotenv).
+ * Every value has a working default, so only ANTHROPIC_API_KEY is needed.
+ */
 import "dotenv/config";
 
-/** Centralized config, read once from the environment. */
+// ---------------------------------------------------------------------------
+// Credentials
+// ---------------------------------------------------------------------------
+
+// .env ships with an empty `ANTHROPIC_API_KEY=` line as a placeholder. An empty
+// value would be treated as a (broken) key and would hide an `ant auth login`
+// sign-in, so drop it and let the SDK find credentials on its own.
+// biome-ignore lint/performance/noDelete: assigning undefined to process.env stores the string "undefined".
+if (!process.env.ANTHROPIC_API_KEY) delete process.env.ANTHROPIC_API_KEY;
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
 export const config = {
+  // 127.0.0.1 = reachable only from this machine. Remote access goes through
+  // `tailscale serve`, which adds HTTPS (see ARCHITECTURE_SPEC.md §8.5).
+  host: process.env.HOST ?? "127.0.0.1",
   port: Number(process.env.PORT ?? 3000),
 
   llm: {
     model: process.env.LLM_MODEL ?? "claude-haiku-5-5",
-    maxTokens: Number(process.env.MAX_TOKENS ?? 768),
-    apiKey: process.env.ANTHROPIC_API_KEY, // or use `ant auth login`
+    // Includes Claude's thinking tokens as well as the answer, so keep headroom;
+    // answer length is steered by the system prompt, not by this cap.
+    maxTokens: Number(process.env.MAX_TOKENS ?? 4096),
+    // How much Claude thinks before answering. "low" keeps time-to-first-word
+    // short for grounded Q&A; raise it if answers need more reasoning.
+    effort: (process.env.LLM_EFFORT ?? "low") as "low" | "medium" | "high" | "xhigh" | "max",
   },
 
   embeddings: {

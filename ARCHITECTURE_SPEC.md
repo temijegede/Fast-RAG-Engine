@@ -41,14 +41,16 @@ The repository is scaffolded, pushed, and its toolchain verified. Core retrieval
 - ✅ Public repo live at `github.com/temijegede/Fast-RAG-Engine` (SHA-1), CI workflow in place.
 - ✅ Runtime: **Node.js 20 / TypeScript (ESM)**, installed via nvm.
 - ✅ Dependencies installed and locked (`package-lock.json`); `npm audit` → **0 vulnerabilities**.
-- ✅ Scaffold in place: Fastify server (`/ask` SSE + `/voice` WebSocket), config, ingestion (`load` + heading-aware `chunk`), Claude streaming call with prompt caching, Biome config, Vitest test (passing).
+- ✅ Scaffold in place: Fastify server (`/ask` SSE + `/voice` WebSocket), config, ingestion (`load` + heading-aware `chunk`), Claude streaming call, Biome config, Vitest test (passing).
 
 - ✅ Ingest + retrieve (§9 step 1): local `all-MiniLM-L6-v2` embeddings ([`src/embed.ts`](src/embed.ts)), LanceDB write in [`ingest/index.ts`](ingest/index.ts), cosine top-k search in [`src/rag.ts`](src/rag.ts), `npm run search` CLI.
 
 **Not yet implemented (`TODO` in code)**
 - ⏳ Local whisper STT — [`src/stt.ts`](src/stt.ts)
 
-Next milestone: **§9, step 2** — add Claude streaming to the text path.
+- ✅ Claude streaming on the text path (§9 step 2, code): `/ask` streams sources → answer → timings over SSE ([`src/app.ts`](src/app.ts)), cancels Claude when the browser disconnects, and gives clear errors for a missing index or key. SDK upgraded to v1.
+
+Next: **add `ANTHROPIC_API_KEY` and measure real time-to-first-token** to close step 2, then step 3.
 
 ---
 
@@ -57,7 +59,8 @@ Next milestone: **§9, step 2** — add Claude streaming to the text path.
 | Layer | Choice | Why |
 |---|---|---|
 | Runtime / orchestration | **Node.js 20+ / TypeScript**, async, streaming | You own the loop; first-class SDKs; no workflow-engine overhead |
-| HTTP + streaming | **Fastify** — SSE for the answer, WebSocket for audio | Fast, minimal, native streaming |
+| HTTP + streaming | **Fastify** — SSE for the answer, WebSocket for audio; also serves the browser client | Fast, minimal, native streaming |
+| Client | **Single HTML page** in `public/`, plain HTML + JS, served by the same server | One command, one address (`localhost:3000`); no separate frontend project or build step |
 | Audio capture | **`getDisplayMedia({ audio: true })`** in Chrome; mic fallback via `getUserMedia` | Cross-platform speaker capture with a push-to-listen button; no native dependencies |
 | Speech-to-text | **whisper.cpp** via `whisper-node` (local) | Free, no API key; batch transcription triggered on button release; ~0.5–1.5 s per utterance |
 | Embeddings | **`all-MiniLM-L6-v2`** via `@huggingface/transformers` (local, ONNX) | Free, no API key, ~10–30 ms per query, 384-dim vectors; runs in-process in Node |
@@ -139,16 +142,39 @@ A **hold-to-listen** button controls capture: hold to record, release to submit.
 
 > **Browser requirement:** `getDisplayMedia` with audio is supported in Chrome/Chromium (desktop). Firefox and Safari have limited or no support for system audio capture. Target Chrome as the primary client.
 
-Exposed by the service as two endpoints ([`src/server.ts`](src/server.ts)):
+Exposed by the service ([`src/server.ts`](src/server.ts)):
+- `GET /` → the browser client page (see §5.3).
 - `GET /ask?q=...` → Server-Sent Events stream of answer tokens (the testable text path).
 - `GET /voice` (WebSocket) → audio in, answer tokens out (the full voice loop).
 
-### 5.3 Prompt shape (grounding)
+### 5.3 Browser client
+
+The app runs locally: `npm run dev` starts the server, and you open `http://localhost:3000` in Chrome. The same Fastify server that runs the hot path also serves the client page, so there's one process and one address.
+
+```
+Chrome (localhost:3000)                     Node server (Fastify)
+┌──────────────────────────────┐            ┌──────────────────────────────┐
+│ [Speaker | Mic] toggle       │            │ GET /       → public/        │
+│ [ Hold to listen ] button    │──audio────►│ WS  /voice  → whisper → RAG  │
+│ text box (typed question)    │──query────►│ GET /ask    → RAG → Claude   │
+│ answer area (streams in)     │◄─tokens────│                              │
+└──────────────────────────────┘            └──────────────────────────────┘
+```
+
+- **One page, no framework:** plain HTML + JavaScript in `public/index.html`, no bundler or build step.
+- **Controls:**
+  - Speaker/Mic toggle (§5.2).
+  - Hold-to-listen button (§5.2).
+  - Text box for typed questions, which uses `/ask` and doubles as a fallback when audio isn't needed.
+- **Output:** the transcript of what was heard, then the answer streaming in word by word.
+- **Built in roadmap step 3.** Steps 1–2 are tested from the command line (`npm run search`, `curl -N localhost:3000/ask?q=...`).
+
+### 5.4 Prompt shape (grounding)
 
 - **System:** "You answer only from the provided context. The user is speaking, so expect transcription noise and fix obvious errors. If the context doesn't contain the answer, say so briefly. Be concise and conversational."
 - **Context:** the retrieved chunks, each tagged with its source.
 - **User:** the transcribed question.
-- Enable **prompt caching** on the stable system prompt to shave TTFT on repeat calls. *(Implemented in [`src/llm.ts`](src/llm.ts).)*
+- If nothing is retrieved, the context says "(no matching documents)" so Claude says it doesn't know instead of guessing. *(Implemented in [`src/llm.ts`](src/llm.ts).)*
 
 ---
 
@@ -164,10 +190,11 @@ Uses the Anthropic TypeScript SDK (`@anthropic-ai/sdk`). Current models (as of 2
 
 **Config for low latency**
 - **Stream** the response (`client.messages.stream({...})`, then `for await` the deltas) — the single biggest perceived-latency win.
-- Keep `max_tokens` modest for spoken answers (e.g. 512–1024; the scaffold defaults to 768).
+- **Effort `low`** (`output_config.effort`, `LLM_EFFORT` in `.env`). Haiku 5.5 thinks before answering by default; low effort keeps that short so the first word arrives sooner. Raise it if answers need more reasoning.
+- **`max_tokens` 4096.** Thinking tokens count toward this cap, so a tight cap (the old 768) risks cutting answers off. Answer length is steered by the system prompt instead.
 - Reuse one `Anthropic` client instance (keeps connections warm; avoids cold starts).
-- Turn on **prompt caching** for the system prompt via `cache_control`.
-- Authenticate with `ant auth login` (browser sign-in, no key to manage) or `ANTHROPIC_API_KEY`.
+- **No prompt caching for now.** Haiku 5.5 only caches prompts of 512+ tokens and the system prompt is ~60, so a cache marker would do nothing. Revisit if the system prompt grows.
+- Authenticate with `ANTHROPIC_API_KEY` in `.env`, or `ant auth login` (browser sign-in) with the key left blank. SDK: `@anthropic-ai/sdk` v1 (API version `2026-10-21`).
 
 > Model IDs are complete as-is — never append a date suffix.
 
@@ -184,8 +211,11 @@ Fast-RAG-Engine/
 ├── biome.json
 ├── .env.example                 # documents required env vars (never commit .env)
 ├── .github/workflows/ci.yml
+├── public/
+│   └── index.html               # browser client (step 3)
 ├── src/                         # hot path
-│   ├── server.ts                # Fastify: SSE /ask + WebSocket /voice
+│   ├── server.ts                # entry point: starts the app on 127.0.0.1
+│   ├── app.ts                   # Fastify routes: client page + SSE /ask + WebSocket /voice
 │   ├── stt.ts                   # local whisper STT               (TODO)
 │   ├── embed.ts                 # local embedding model (shared with ingest)
 │   ├── rag.ts                   # embed query + retrieve
@@ -202,7 +232,9 @@ Fast-RAG-Engine/
 │   └── portfolio/               # your portfolio       (gitignored)
 └── tests/
     ├── chunk.test.ts            # Vitest
-    └── rag.test.ts              # embed + retrieve ranking
+    ├── rag.test.ts              # embed + retrieve ranking
+    ├── llm.test.ts              # prompt building
+    └── app.test.ts              # /ask SSE stream with faked search + Claude
 ```
 
 ---
@@ -255,16 +287,39 @@ cp .env.example .env             # then fill in keys
 npm run ingest                   # build the index from data/ (first run downloads the ~90 MB embedding model)
 npm run search -- "question"     # check which chunks a query retrieves
 npm run dev                      # start the service (tsx watch)
+curl -N "localhost:3000/ask?q=..." # stream an answer in the terminal
 npm test                         # run Vitest
 ```
 
-### 8.5 CI (`.github/workflows/ci.yml`)
+### 8.5 Running on the server (Tailscale HTTPS)
+
+The app runs on a separate Ubuntu server on a Tailscale network and is opened from Chrome on another device. Chrome only allows speaker/mic capture on HTTPS pages or `localhost`, so plain `http://<server-ip>:3000` would break the hold-to-listen button. `tailscale serve` provides HTTPS with a real certificate, reachable only from devices on the tailnet.
+
+```
+Chrome (any tailnet device)                  Ubuntu server
+https://<machine>.<tailnet>.ts.net  ──HTTPS──►  tailscale serve ──http──►  app on 127.0.0.1:3000
+```
+
+**One-time setup**
+1. In the Tailscale admin console, enable **MagicDNS** and **HTTPS certificates**.
+2. On the server: `tailscale serve --bg 3000`. Tailscale terminates HTTPS and forwards to the app.
+3. Open `https://<machine>.<tailnet>.ts.net` in Chrome.
+
+**Rules**
+- **The app listens on `127.0.0.1` only** (`HOST` in `.env`, default `127.0.0.1`), so `tailscale serve` is the only way in from other devices.
+- **Use `serve`, never `funnel`.** `tailscale funnel` would publish the app to the public internet.
+- **Machine and tailnet names become public.** Certificates are recorded in public Certificate Transparency logs, so the `.ts.net` name can be looked up even though the app stays private. Rename the machine first if its name reveals anything sensitive.
+- **To confirm in step 3:** the `/voice` WebSocket passes through `tailscale serve`.
+
+**Sizing:** a 2-core / 8 GB server is enough. RAM use is well under 2 GB; the constraint is Whisper speed on 2 cores, so default to the `base.en` model and measure in step 3 before moving to a bigger server.
+
+### 8.6 CI (`.github/workflows/ci.yml`)
 
 - Triggers on `push` to `main` + any `pull_request`.
 - Steps: checkout → `setup-node@v4` (node 20, npm cache) → `npm ci` → `npm run lint` (Biome) → `npx tsc --noEmit` → `npm test` (Vitest).
 - Keep it fast; no live STT/LLM calls in CI (mock the clients, or gate integration tests in a separate secret-aware job).
 
-### 8.6 Branch & review hygiene
+### 8.7 Branch & review hygiene
 
 - Default branch `main`; do real work on feature branches, merge via PR.
 - Protect `main`: require the CI check to pass before merge.
@@ -278,8 +333,8 @@ npm test                         # run Vitest
 |---|---|---|
 | 0 | Repo scaffold, toolchain, CI, passing test | ✅ done |
 | 1 | **Ingest + retrieve, text only** — index `data/`, query by typing, verify retrieval returns the right chunks | ✅ done |
-| 2 | **Add Claude, streaming** — type a question → grounded streamed answer; measure TTFT | ⏳ next |
-| 3 | **Add local STT + browser audio capture** — whisper.cpp via `whisper-node`, hold-to-listen button, `getDisplayMedia` / `getUserMedia`; measure transcription latency | ◻ |
+| 2 | **Add Claude, streaming** — type a question → grounded streamed answer; measure TTFT | ⏳ code done; TTFT measurement needs the API key |
+| 3 | **Add the browser client + local STT** — single page in `public/` served at `localhost:3000`; whisper.cpp via `whisper-node`, hold-to-listen button, `getDisplayMedia` / `getUserMedia`; measure transcription latency | ◻ |
 | 4 | **Measure the full loop** against the 5-second budget; trim `topK` / context / `max_tokens` | ◻ |
 | 5 | *(Optional)* **TTS** for a spoken reply | ◻ |
 | 6 | *(Optional)* **n8n** auto-reindex flow when docs/portfolio change | ◻ |
@@ -315,8 +370,10 @@ So: **custom Fastify service for the real-time path, n8n (optional) for ingestio
 **Decided**
 - **Runtime:** Node.js / TypeScript (not Python).
 - **Repo:** public; personal corpus kept out of git, `data/sample/` committed.
-- **Default LLM:** Claude Haiku 5.5, streaming, with prompt caching.
+- **Default LLM:** Claude Haiku 5.5, streaming, effort `low`. No prompt caching while the system prompt is under Haiku's 512-token minimum.
+- **Hosting:** separate Ubuntu server (2 cores / 8 GB) on Tailscale; HTTPS via `tailscale serve`; app bound to `127.0.0.1`.
 - **Audio capture:** browser-based via `getDisplayMedia` (speaker) / `getUserMedia` (mic) with push-to-listen. Chrome is the primary client. No native/desktop audio loopback dependencies.
+- **Client:** a single HTML page served by the same Fastify server at `localhost:3000`; no separate frontend project. Built in step 3.
 - **Embeddings:** local `all-MiniLM-L6-v2` via `@huggingface/transformers` (ONNX). Free, no API key, ~80 MB model cached on first run. Voyage API available as a quality upgrade path.
 - **STT:** local whisper.cpp via `whisper-node`. Batch transcription triggered on hold-to-listen button release — no VAD, no streaming, no API key. Deepgram streaming available as a latency upgrade path.
 
