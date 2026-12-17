@@ -35,7 +35,7 @@ The one architectural rule: **do not put a workflow engine (n8n) in the request 
 
 ## 2. Current status
 
-The repository is scaffolded, pushed, and its toolchain verified. Core retrieval/STT logic is stubbed and marked `TODO`.
+The full voice loop works end to end: hold-to-listen in Chrome → local Whisper → local retrieval → streamed Claude answer.
 
 **Done**
 - ✅ Public repo live at `github.com/temijegede/Fast-RAG-Engine` (SHA-1), CI workflow in place.
@@ -45,12 +45,22 @@ The repository is scaffolded, pushed, and its toolchain verified. Core retrieval
 
 - ✅ Ingest + retrieve (§9 step 1): local `all-MiniLM-L6-v2` embeddings ([`src/embed.ts`](src/embed.ts)), LanceDB write in [`ingest/index.ts`](ingest/index.ts), cosine top-k search in [`src/rag.ts`](src/rag.ts), `npm run search` CLI.
 
-**Not yet implemented (`TODO` in code)**
-- ⏳ Local whisper STT — [`src/stt.ts`](src/stt.ts)
+- ✅ Claude streaming on the text path (§9 step 2): `/ask` streams sources → answer → timings over SSE ([`src/app.ts`](src/app.ts)), cancels Claude when the browser disconnects, and gives clear errors for a missing index or key. SDK upgraded to v1.
+- ✅ Browser client + local STT (§9 step 3): single page in [`public/`](public/) with tab/mic capture and a hold-to-listen button (mouse, touch, or a rebindable key); `/voice` WebSocket; Whisper `base.en` via Transformers.js ([`src/stt.ts`](src/stt.ts)); `/ask` and `/voice` share one hot path ([`src/pipeline.ts`](src/pipeline.ts)).
 
-- ✅ Claude streaming on the text path (§9 step 2, code): `/ask` streams sources → answer → timings over SSE ([`src/app.ts`](src/app.ts)), cancels Claude when the browser disconnects, and gives clear errors for a missing index or key. SDK upgraded to v1.
+**Measured** (11 s spoken question, server limited to 2 CPU cores, sample corpus):
 
-Next: **add `ANTHROPIC_API_KEY` and measure real time-to-first-token** to close step 2, then step 3.
+| Stage | Time |
+|---|---|
+| Transcribe (Whisper `base.en`) | 1,301 ms |
+| Embed + search | 74 ms |
+| Claude time-to-first-token | 1,502 ms |
+| **Button release → first answer word** | **2,877 ms** |
+| **Button release → full answer** | **3,331 ms** |
+
+**Still to verify by hand:** the page in Chrome (tab sharing, key binding), and `/voice` through `tailscale serve`.
+
+Next: **§9 step 4**: Claude's time-to-first-token (1.5 s) is the largest stage and above the 300–700 ms estimate; try lower thinking effort or thinking off.
 
 ---
 
@@ -61,8 +71,8 @@ Next: **add `ANTHROPIC_API_KEY` and measure real time-to-first-token** to close 
 | Runtime / orchestration | **Node.js 20+ / TypeScript**, async, streaming | You own the loop; first-class SDKs; no workflow-engine overhead |
 | HTTP + streaming | **Fastify** — SSE for the answer, WebSocket for audio; also serves the browser client | Fast, minimal, native streaming |
 | Client | **Single HTML page** in `public/`, plain HTML + JS, served by the same server | One command, one address (`localhost:3000`); no separate frontend project or build step |
-| Audio capture | **`getDisplayMedia({ audio: true })`** in Chrome; mic fallback via `getUserMedia` | Cross-platform speaker capture with a push-to-listen button; no native dependencies |
-| Speech-to-text | **whisper.cpp** via `whisper-node` (local) | Free, no API key; batch transcription triggered on button release; ~0.5–1.5 s per utterance |
+| Audio capture | **`getDisplayMedia`** (a Chrome tab's audio) or **`getUserMedia`** (mic), recorded by an AudioWorklet at 16 kHz | Captures a call running in a Chrome tab; no native dependencies |
+| Speech-to-text | **Whisper `base.en`** via `@huggingface/transformers` (local, ONNX) | Free, no API key, nothing to compile; same library as embeddings; model stays loaded; ~1.3 s for an 11 s question on 2 cores |
 | Embeddings | **`all-MiniLM-L6-v2`** via `@huggingface/transformers` (local, ONNX) | Free, no API key, ~10–30 ms per query, 384-dim vectors; runs in-process in Node |
 | Vector store | **LanceDB** (embedded) or Qdrant (local Docker) | For a personal corpus, an embedded store retrieves in 10–50 ms |
 | LLM | **Claude Haiku 5.5** (`claude-haiku-5-5`) | Lowest latency + cheapest Claude; plenty capable for grounded Q&A over your own docs |
@@ -78,7 +88,7 @@ The clock the user *feels* is **time-to-first-word of the answer**, not time-to-
 
 | Stage | Target | Notes |
 |---|---|---|
-| Transcribe after button release | 500–1500 ms | Local whisper.cpp batch; duration depends on utterance length |
+| Transcribe after button release | 500–1500 ms | Local Whisper batch; measured 1.3 s for an 11 s question on 2 cores |
 | Embed the query | 10–30 ms | Local `all-MiniLM-L6-v2` via ONNX; no network hop |
 | Vector retrieval (top-k) | 10–50 ms | Small corpus in a local store |
 | LLM time-to-first-token | 300–700 ms | Haiku 5.5, streaming, short grounded prompt |
@@ -118,7 +128,7 @@ docs + portfolio (md, pdf, html, code)
 ```
 [hold-to-listen] → capture audio (speaker via getDisplayMedia / mic via getUserMedia)
         │
-   [release] → send complete audio → whisper.cpp batch transcription → transcript
+   audio streams to the server while held → [release] → Whisper batch transcription → transcript
         │
    embed query
         │
@@ -135,12 +145,16 @@ The browser client supports two capture sources, toggled in the UI:
 
 | Mode | API | Use case |
 |---|---|---|
-| **Speaker** (default) | `getDisplayMedia({ audio: true })` | Capture audio from a browser tab (e.g. a video call); isolates remote speaker — your own mic is not mixed in |
-| **Mic** (fallback) | `getUserMedia({ audio: true })` | Speak your own question directly |
+| **Chrome tab** (default) | `getDisplayMedia` | Capture a call running in a Chrome tab; only the tab's audio, so your own mic is not mixed in |
+| **Mic** (fallback) | `getUserMedia` | Speak your own question directly |
 
-A **hold-to-listen** button controls capture: hold to record, release to submit. On release the complete audio is sent to the server, which runs it through whisper.cpp as a single batch. The button is the utterance boundary — no VAD or silence detection needed. The toggle and button live in the browser client; the server and STT pipeline are source-agnostic — they receive audio over the same WebSocket regardless of capture mode.
+- **Calls run in a Chrome tab.** Tab audio capture works on every desktop OS; whole-system or desktop-app audio is out of scope.
+- **Share once per session.** Chrome's share picker runs when you choose the source, not on every question; the button only controls recording. Tick "Also share tab audio" in the picker; the page warns if no audio was shared, and a level meter shows audio is arriving.
+- **Chrome requires video with tab audio,** so video is requested and ignored.
 
-> **Browser requirement:** `getDisplayMedia` with audio is supported in Chrome/Chromium (desktop). Firefox and Safari have limited or no support for system audio capture. Target Chrome as the primary client.
+A **hold-to-listen** control sets the utterance boundary: hold to record, release to submit, with no VAD or silence detection. While held, audio streams to the server in ~128 ms batches; on release the page keeps recording for 150 ms (so the last word isn't clipped), sends the final partial batch, then `stop`. The server transcribes the whole utterance in one batch. Holds under 0.3 s are treated as accidental taps; recording stops on its own after 60 s.
+
+> **Browser requirement:** target desktop Chrome. Tab-audio capture in other browsers is limited or missing.
 
 Exposed by the service ([`src/server.ts`](src/server.ts)):
 - `GET /` → the browser client page (see §5.3).
@@ -161,13 +175,29 @@ Chrome (localhost:3000)                     Node server (Fastify)
 └──────────────────────────────┘            └──────────────────────────────┘
 ```
 
-- **One page, no framework:** plain HTML + JavaScript in `public/index.html`, no bundler or build step.
+- **One page, no framework:** plain HTML + JavaScript, no bundler or build step.
+  - [`public/index.html`](public/index.html): layout and styles.
+  - [`public/app.js`](public/app.js): capture, hold logic, server connection, rendering.
+  - [`public/recorder-worklet.js`](public/recorder-worklet.js): collects 16 kHz mono samples on the audio thread.
 - **Controls:**
-  - Speaker/Mic toggle (§5.2).
-  - Hold-to-listen button (§5.2).
-  - Text box for typed questions, which uses `/ask` and doubles as a fallback when audio isn't needed.
-- **Output:** the transcript of what was heard, then the answer streaming in word by word.
-- **Built in roadmap step 3.** Steps 1–2 are tested from the command line (`npm run search`, `curl -N localhost:3000/ask?q=...`).
+  - Chrome tab / Mic choice, a "Choose tab…" button, and an input level meter (§5.2).
+  - Hold-to-listen, by **mouse/touch** (hold the button) **or keyboard** (hold the listen key).
+  - Text box for typed questions, which uses `/ask`.
+- **Listen key:** default `Space`, rebindable with "Change key" (press any key; `Esc` cancels) and saved in the browser (`localStorage`). Ignored while typing in the text box.
+- **Key needs focus:** a web page only receives keys while its tab is focused, so the key doesn't work while the call's tab is focused. Keep the app in its own window beside the call. A global shortcut would need a Chrome extension (possible later work).
+- **Output:** the transcript, the answer streaming in, the sources used, and a timings line (transcription, first word, total).
+- **New question cancels the old one:** pressing again, or asking by text, cancels an answer still streaming.
+- **Reconnects** to the server automatically if the connection drops.
+
+**`/voice` protocol** (one WebSocket per page):
+
+| Direction | Message | Meaning |
+|---|---|---|
+| browser → server | `{ type: "start" }` | button pressed: new utterance; cancels any answer in progress |
+| browser → server | binary | Float32 samples, 16 kHz mono, while held |
+| browser → server | `{ type: "stop" }` / `{ type: "cancel" }` | released: answer it / discard it |
+| server → browser | `transcript`, `sources`, `delta` (many), `done` | the answer, as for `/ask`; `done` adds `audioMs` and `transcribeMs` to the timings |
+| server → browser | `error` | e.g. too short, no speech heard, missing index or key |
 
 ### 5.4 Prompt shape (grounding)
 
@@ -211,12 +241,15 @@ Fast-RAG-Engine/
 ├── biome.json
 ├── .env.example                 # documents required env vars (never commit .env)
 ├── .github/workflows/ci.yml
-├── public/
-│   └── index.html               # browser client (step 3)
+├── public/                      # browser client, served at /
+│   ├── index.html               # layout + styles
+│   ├── app.js                   # capture, hold-to-listen, key binding, rendering
+│   └── recorder-worklet.js      # 16 kHz sample capture on the audio thread
 ├── src/                         # hot path
 │   ├── server.ts                # entry point: starts the app on 127.0.0.1
 │   ├── app.ts                   # Fastify routes: client page + SSE /ask + WebSocket /voice
-│   ├── stt.ts                   # local whisper STT               (TODO)
+│   ├── stt.ts                   # local Whisper transcription
+│   ├── pipeline.ts              # shared hot path: search -> Claude, timings, errors
 │   ├── embed.ts                 # local embedding model (shared with ingest)
 │   ├── rag.ts                   # embed query + retrieve
 │   ├── llm.ts                   # Claude streaming call
@@ -234,7 +267,8 @@ Fast-RAG-Engine/
     ├── chunk.test.ts            # Vitest
     ├── rag.test.ts              # embed + retrieve ranking
     ├── llm.test.ts              # prompt building
-    └── app.test.ts              # /ask SSE stream with faked search + Claude
+    ├── stt.test.ts              # audio reassembly + transcript cleanup
+    └── app.test.ts              # /, /ask and /voice with faked Whisper, search + Claude
 ```
 
 ---
@@ -273,7 +307,6 @@ Required env vars (documented in `.env.example`, never commit real values):
 
 ```
 ANTHROPIC_API_KEY=        # or use `ant auth login`
-DEEPGRAM_API_KEY=         # only if upgrading to Deepgram streaming STT (not needed for default local whisper)
 VOYAGE_API_KEY=           # only if upgrading to Voyage embeddings (not needed for default local model)
 ```
 
@@ -309,9 +342,9 @@ https://<machine>.<tailnet>.ts.net  ──HTTPS──►  tailscale serve ──
 - **The app listens on `127.0.0.1` only** (`HOST` in `.env`, default `127.0.0.1`), so `tailscale serve` is the only way in from other devices.
 - **Use `serve`, never `funnel`.** `tailscale funnel` would publish the app to the public internet.
 - **Machine and tailnet names become public.** Certificates are recorded in public Certificate Transparency logs, so the `.ts.net` name can be looked up even though the app stays private. Rename the machine first if its name reveals anything sensitive.
-- **To confirm in step 3:** the `/voice` WebSocket passes through `tailscale serve`.
+- **Still to confirm by hand:** the `/voice` WebSocket passes through `tailscale serve`. The page connects with `wss://` automatically when opened over HTTPS.
 
-**Sizing:** a 2-core / 8 GB server is enough. RAM use is well under 2 GB; the constraint is Whisper speed on 2 cores, so default to the `base.en` model and measure in step 3 before moving to a bigger server.
+**Sizing:** a 2-core / 8 GB server is enough. With the process limited to 2 cores, Whisper `base.en` transcribed an 11 s question in 1.3 s, and the whole loop (release → full answer) took 3.3 s. Models on disk: Whisper `base.en` 280 MB, MiniLM 87 MB. Both are cached inside `node_modules/`, so a fresh `npm ci` downloads them again on the next start.
 
 ### 8.6 CI (`.github/workflows/ci.yml`)
 
@@ -334,7 +367,7 @@ https://<machine>.<tailnet>.ts.net  ──HTTPS──►  tailscale serve ──
 | 0 | Repo scaffold, toolchain, CI, passing test | ✅ done |
 | 1 | **Ingest + retrieve, text only** — index `data/`, query by typing, verify retrieval returns the right chunks | ✅ done |
 | 2 | **Add Claude, streaming** — type a question → grounded streamed answer; measure TTFT | ⏳ code done; TTFT measurement needs the API key |
-| 3 | **Add the browser client + local STT** — single page in `public/` served at `localhost:3000`; whisper.cpp via `whisper-node`, hold-to-listen button, `getDisplayMedia` / `getUserMedia`; measure transcription latency | ◻ |
+| 3 | **Add the browser client + local STT** — single page in `public/` served at `/`; Whisper via Transformers.js; hold-to-listen by button or rebindable key; tab / mic capture; measure transcription latency | ✅ done (manual Chrome + Tailscale check pending) |
 | 4 | **Measure the full loop** against the 5-second budget; trim `topK` / context / `max_tokens` | ◻ |
 | 5 | *(Optional)* **TTS** for a spoken reply | ◻ |
 | 6 | *(Optional)* **n8n** auto-reindex flow when docs/portfolio change | ◻ |
@@ -358,7 +391,8 @@ So: **custom Fastify service for the real-time path, n8n (optional) for ingestio
 
 ## 11. Alternatives at a glance
 
-- **Fully local / offline:** local embeddings (default) + LanceDB + local whisper.cpp (default) + Claude via API. Already local for embeddings, vector store, and STT; only the LLM requires network.
+- **Fully local / offline:** local embeddings + LanceDB + local Whisper + Claude via API. This is already the default: only the LLM requires network.
+- **whisper.cpp:** the C++ Whisper port is an option if Transformers.js transcription proves too slow. It needs compiling (`cmake`) and is best run as its own server so the model stays loaded. The `whisper-node` wrapper was not used: unmaintained since 2023.
 - **Lowest-effort managed:** Pinecone / Weaviate Cloud + Deepgram + Claude. More SaaS, less to run.
 - **Deepgram streaming STT:** upgrade path for lower latency (~300–800 ms) and real-time partial transcripts; requires API key.
 - **Groq for STT:** `whisper-large-v3-turbo` on Groq is extremely fast if you prefer a cloud batch alternative to local whisper.
@@ -372,10 +406,10 @@ So: **custom Fastify service for the real-time path, n8n (optional) for ingestio
 - **Repo:** public; personal corpus kept out of git, `data/sample/` committed.
 - **Default LLM:** Claude Haiku 5.5, streaming, effort `low`. No prompt caching while the system prompt is under Haiku's 512-token minimum.
 - **Hosting:** separate Ubuntu server (2 cores / 8 GB) on Tailscale; HTTPS via `tailscale serve`; app bound to `127.0.0.1`.
-- **Audio capture:** browser-based via `getDisplayMedia` (speaker) / `getUserMedia` (mic) with push-to-listen. Chrome is the primary client. No native/desktop audio loopback dependencies.
-- **Client:** a single HTML page served by the same Fastify server at `localhost:3000`; no separate frontend project. Built in step 3.
+- **Audio capture:** browser-based via `getDisplayMedia` (a Chrome tab's audio) / `getUserMedia` (mic) with hold-to-listen. Calls are assumed to run in a Chrome tab, so desktop/system audio capture is out of scope.
+- **Client:** a single HTML page served by the same Fastify server; no separate frontend project. Hold-to-listen by button or a rebindable key (default `Space`).
 - **Embeddings:** local `all-MiniLM-L6-v2` via `@huggingface/transformers` (ONNX). Free, no API key, ~80 MB model cached on first run. Voyage API available as a quality upgrade path.
-- **STT:** local whisper.cpp via `whisper-node`. Batch transcription triggered on hold-to-listen button release — no VAD, no streaming, no API key. Deepgram streaming available as a latency upgrade path.
+- **STT:** local Whisper `base.en` via Transformers.js (chosen over whisper.cpp at step 3: same library as embeddings, no compiling, measured fast enough). Batch transcription on button release; no VAD, no streaming, no API key. Deepgram streaming available as a latency upgrade path.
 
 **Still open**
 1. **Spoken reply, or text on screen enough?** (TTS adds ~200–500 ms if spoken.)

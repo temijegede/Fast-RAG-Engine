@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
-    "@deepgram/sdk": "^3.9.0",
+    "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.0.0",
     "@huggingface/transformers": "^4.3.2",
     "@lancedb/lancedb": "^0.15.0",

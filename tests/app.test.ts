@@ -1,6 +1,7 @@
 /**
- * /ask route tests. Retrieval and Claude are replaced with fakes, so these run
- * in CI with no API key, no model download and no index.
+ * Route tests for /, /ask and /voice. Retrieval, Claude and Whisper are
+ * replaced with fakes, so these run in CI with no API key, no model download
+ * and no index.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,9 +27,16 @@ vi.mock("../src/llm.js", () => ({
   }),
 }));
 
+vi.mock("../src/stt.js", async (importOriginal) => ({
+  // Keep the real audio helpers; only the Whisper call is faked.
+  ...(await importOriginal<typeof import("../src/stt.js")>()),
+  transcribe: vi.fn(async () => "what do you write"),
+}));
+
 const { buildApp } = await import("../src/app.js");
 const { search, IndexNotBuiltError } = await import("../src/rag.js");
 const { answer } = await import("../src/llm.js");
+const { transcribe } = await import("../src/stt.js");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -97,5 +105,97 @@ describe("GET /ask", () => {
     expect(events[0].event).toBe("error");
     expect(events[0].data.message).toMatch(/npm run ingest/);
     expect(answer).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /voice: the hold-to-listen WebSocket
+// ---------------------------------------------------------------------------
+
+type VoiceMessage = { type: string } & Record<string, unknown>;
+
+/**
+ * Open /voice and play one held-button utterance of silence lasting `seconds`,
+ * as the browser would: start, audio chunks, stop. Collects replies until done/error.
+ */
+async function askByVoice(seconds: number): Promise<VoiceMessage[]> {
+  const ws = await app.injectWS("/voice");
+  const messages: VoiceMessage[] = [];
+  const finished = new Promise<void>((resolve) => {
+    ws.on("message", (data: Buffer) => {
+      const msg = JSON.parse(data.toString()) as VoiceMessage;
+      messages.push(msg);
+      if (msg.type === "done" || msg.type === "error") resolve();
+    });
+  });
+
+  const samples = new Float32Array(Math.round(seconds * 16_000));
+  const bytes = Buffer.from(samples.buffer);
+  ws.send(JSON.stringify({ type: "start" }));
+  // Two chunks, split mid-sample, to check the server reassembles them correctly.
+  ws.send(bytes.subarray(0, 1001));
+  ws.send(bytes.subarray(1001));
+  ws.send(JSON.stringify({ type: "stop" }));
+
+  await finished;
+  ws.terminate();
+  return messages;
+}
+
+describe("WS /voice", () => {
+  it("transcribes the held audio, then streams sources, answer and timings", async () => {
+    const messages = await askByVoice(1);
+
+    expect(messages.map((m) => m.type)).toEqual([
+      "transcript",
+      "sources",
+      "delta",
+      "delta",
+      "done",
+    ]);
+    expect(messages[0].text).toBe("what do you write");
+    expect(`${messages[2].text}${messages[3].text}`).toBe("Hello world");
+
+    // Whisper got the whole second of audio, reassembled from both chunks.
+    const audio = vi.mocked(transcribe).mock.calls[0][0];
+    expect(audio).toBeInstanceOf(Float32Array);
+    expect(audio.length).toBe(16_000);
+
+    const timings = messages[4].timings as Record<string, number>;
+    expect(timings.audioMs).toBe(1000);
+    expect(timings.totalMs).toBeGreaterThanOrEqual(timings.transcribeMs);
+
+    // The transcript, not the audio, is what reaches search and Claude.
+    expect(search).toHaveBeenCalledWith("what do you write");
+  });
+
+  it("rejects an accidental tap without transcribing", async () => {
+    const messages = await askByVoice(0.1);
+    expect(messages).toEqual([{ type: "error", message: expect.stringMatching(/Too short/) }]);
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("says so when no speech was heard, instead of asking Claude", async () => {
+    vi.mocked(transcribe).mockResolvedValueOnce("");
+    const messages = await askByVoice(1);
+    expect(messages).toEqual([{ type: "error", message: expect.stringMatching(/Didn't catch/) }]);
+    expect(answer).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /: the browser client
+// ---------------------------------------------------------------------------
+
+describe("GET /", () => {
+  it("serves the client page and its scripts", async () => {
+    const page = await app.inject({ url: "/" });
+    expect(page.statusCode).toBe(200);
+    expect(page.headers["content-type"]).toMatch(/text\/html/);
+    expect(page.body).toContain('id="listen"');
+
+    for (const url of ["/app.js", "/recorder-worklet.js"]) {
+      expect((await app.inject({ url })).statusCode).toBe(200);
+    }
   });
 });
