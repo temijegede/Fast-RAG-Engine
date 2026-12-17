@@ -40,7 +40,13 @@ export const config = {
   },
 
   stt: {
-    deepgramApiKey: process.env.DEEPGRAM_API_KEY,
+    // Local Whisper via Transformers.js. base.en balances speed and accuracy on
+    // a 2-core server; whisper-tiny.en is faster, whisper-small.en more accurate.
+    model: process.env.STT_MODEL ?? "Xenova/whisper-base.en",
+    // Longest utterance accepted, so one stuck button can't fill memory.
+    maxSeconds: Number(process.env.STT_MAX_SECONDS ?? 60),
+    // Shorter holds are treated as accidental taps.
+    minSeconds: 0.3,
   },
 
   retrieval: {
