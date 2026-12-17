@@ -29,13 +29,31 @@ export interface RetrievedChunk {
 // Vector store connection
 // ---------------------------------------------------------------------------
 
+/** Thrown when the index hasn't been built yet, so callers can show a clear fix. */
+export class IndexNotBuiltError extends Error {
+  constructor() {
+    super(`No search index at ${config.retrieval.lancedbPath}: run \`npm run ingest\` first.`);
+    this.name = "IndexNotBuiltError";
+  }
+}
+
 // Opened once and reused, so each query skips the connect/open cost.
 let table: Promise<Table> | undefined;
 
+async function openTable(): Promise<Table> {
+  const db = await connect(config.retrieval.lancedbPath);
+  if (!(await db.tableNames()).includes(config.retrieval.tableName)) {
+    throw new IndexNotBuiltError();
+  }
+  return db.openTable(config.retrieval.tableName);
+}
+
 function getTable(): Promise<Table> {
-  table ??= connect(config.retrieval.lancedbPath).then((db) =>
-    db.openTable(config.retrieval.tableName),
-  );
+  table ??= openTable().catch((err) => {
+    // Forget the failure so the next request retries (e.g. after `npm run ingest`).
+    table = undefined;
+    throw err;
+  });
   return table;
 }
 
