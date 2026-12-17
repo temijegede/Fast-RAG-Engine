@@ -11,6 +11,7 @@
     "start": "node dist/server.js",
     "build": "tsc",
     "ingest": "tsx ingest/index.ts",
+    "search": "tsx src/search-cli.ts",
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "vitest run",
@@ -20,6 +21,7 @@
     "@anthropic-ai/sdk": "^0.40.0",
     "@deepgram/sdk": "^3.9.0",
     "@fastify/websocket": "^11.0.0",
+    "@huggingface/transformers": "^4.3.2",
     "@lancedb/lancedb": "^0.15.0",
     "dotenv": "^16.4.0",
     "fastify": "^5.2.0"

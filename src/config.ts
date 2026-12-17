@@ -11,9 +11,8 @@ export const config = {
   },
 
   embeddings: {
-    provider: (process.env.EMBED_PROVIDER ?? "voyage") as "voyage" | "local",
-    model: process.env.EMBED_MODEL ?? "voyage-3.5",
-    voyageApiKey: process.env.VOYAGE_API_KEY,
+    // Local ONNX model run in-process by Transformers.js; changing it requires re-running ingest.
+    model: process.env.EMBED_MODEL ?? "Xenova/all-MiniLM-L6-v2",
   },
 
   stt: {
