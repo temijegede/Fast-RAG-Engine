@@ -8,9 +8,10 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "start": "node dist/server.js",
+    "start": "node dist/src/server.js",
     "build": "tsc",
     "ingest": "tsx ingest/index.ts",
+    "prep": "tsx ingest/prep.ts",
     "search": "tsx src/search-cli.ts",
     "lint": "biome check .",
     "format": "biome format --write .",

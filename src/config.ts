@@ -56,8 +56,27 @@ export const config = {
   },
 
   corpus: {
-    // Directories the ingestion pipeline reads.
-    sources: ["data/docs", "data/portfolio", "data/sample"],
+    // Directories the ingestion pipeline reads. data/briefs holds the brief
+    // currently in use and its notes, put there by `npm run prep -- --publish`.
+    sources: ["data/docs", "data/portfolio", "data/briefs", "data/sample"],
+  },
+
+  prep: {
+    // Offline, one call per brief, so latency doesn't matter: use a stronger
+    // model than the live answer path for better research and evidence matching.
+    model: process.env.PREP_MODEL ?? "claude-opus-5-5",
+    effort: (process.env.PREP_EFFORT ?? "medium") as "low" | "medium" | "high" | "xhigh" | "max",
+    // Covers thinking plus roughly 2,000 words of notes.
+    maxTokens: Number(process.env.PREP_MAX_TOKENS ?? 16000),
+    // Caps web searches per run (billed per search on top of tokens).
+    maxSearches: Number(process.env.PREP_MAX_SEARCHES ?? 8),
+    // What Claude reads as "who the author is": the general corpus only,
+    // never older briefs or the sample files.
+    contextSources: ["data/docs", "data/portfolio"],
+    // Not indexed: drafts wait here for review; old briefs move to archive.
+    draftsDir: "data/drafts",
+    briefsDir: "data/briefs",
+    archiveDir: "data/archive",
   },
 } as const;
 
