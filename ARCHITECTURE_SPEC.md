@@ -43,9 +43,10 @@ The full voice loop works end to end: hold-to-listen in Chrome → local Whisper
 - ✅ Dependencies installed and locked (`package-lock.json`); `npm audit` → **0 vulnerabilities**.
 - ✅ Scaffold in place: Fastify server (`/ask` SSE + `/voice` WebSocket), config, ingestion (`load` + heading-aware `chunk`), Claude streaming call, Biome config, Vitest test (passing).
 
-- ✅ Ingest + retrieve (§9 step 1): local `all-MiniLM-L6-v2` embeddings ([`src/embed.ts`](src/embed.ts)), LanceDB write in [`ingest/index.ts`](ingest/index.ts), cosine top-k search in [`src/rag.ts`](src/rag.ts), `npm run search` CLI.
+- ✅ Ingest + retrieve (§9 step 1): local `all-MiniLM-L6-v2` embeddings ([`src/embed.ts`](src/embed.ts)), LanceDB write in [`ingest/build.ts`](ingest/build.ts), cosine top-k search in [`src/rag.ts`](src/rag.ts), `npm run search` CLI.
 
 - ✅ Claude streaming on the text path (§9 step 2): `/ask` streams sources → answer → timings over SSE ([`src/app.ts`](src/app.ts)), cancels Claude when the browser disconnects, and gives clear errors for a missing index or key. SDK upgraded to v1.
+- ✅ Prep (§5.5): `npm run prep` drafts first-person notes for any brief with Claude + web search, for review before indexing; `--publish` swaps it in as the one live brief and rebuilds the index ([`ingest/prep.ts`](ingest/prep.ts)).
 - ✅ Browser client + local STT (§9 step 3): single page in [`public/`](public/) with tab/mic capture and a hold-to-listen button (mouse, touch, or a rebindable key); `/voice` WebSocket; Whisper `base.en` via Transformers.js ([`src/stt.ts`](src/stt.ts)); `/ask` and `/voice` share one hot path ([`src/pipeline.ts`](src/pipeline.ts)).
 
 **Measured** (11 s spoken question, server limited to 2 CPU cores, sample corpus):
@@ -206,6 +207,29 @@ Chrome (localhost:3000)                     Node server (Fastify)
 - **User:** the transcribed question.
 - If nothing is retrieved, the context says "(no matching documents)" so Claude says it doesn't know instead of guessing. *(Implemented in [`src/llm.ts`](src/llm.ts).)*
 
+### 5.5 Prep: briefs → notes (offline, one billed call per brief)
+
+Answers that depend on a specific organisation (what it does, why it interests you, how your experience matches what it needs) can't come from the general corpus, and searching the web live would break the 5-second budget. So that research happens once, ahead of time:
+
+```
+npm run prep -- path/to/<name>.md                  (any file name)
+   ├─ copy brief → data/drafts/<name>.md
+   ├─ Claude (PREP_MODEL, default Opus 5.5) + web_search
+   │     reads: brief + data/docs + data/portfolio
+   └─ write  data/drafts/<name>.notes.md            ← you review and edit
+
+npm run prep -- --publish <name>
+   ├─ refuse while any "[to confirm: …]" marker remains
+   ├─ data/briefs/*  → data/archive/<timestamp>/    (one live brief at a time)
+   ├─ drafts pair    → data/briefs/
+   └─ rebuild the index
+```
+
+- **Not indexed until reviewed:** `data/drafts/` and `data/archive/` aren't corpus sources; `data/briefs/` is.
+- **Grounding:** claims about the author may only use facts from the corpus. Where a sentence needs something only the author knows (a motivation, a step they're taking), Claude writes `[to confirm: …]` instead of guessing, and publishing refuses until every marker is filled.
+- **Output shape:** the notes follow the corpus writing rules (one `##` topic per section, organisation named in each heading and first sentence, plain first-person paragraphs), so they retrieve like hand-written files.
+- **API details:** streamed (`messages.stream` + `finalMessage`), `pause_turn` re-sent up to 5 times, `max_uses` caps searches (`PREP_MAX_SEARCHES`, default 8), server-side refusal fallback (`fallbacks: "default"`), and refusal / `max_tokens` stops are reported, never saved as notes. Cited sources and token/search usage are printed at the end.
+
 ---
 
 ## 6. Claude model choice & config
@@ -258,15 +282,22 @@ Fast-RAG-Engine/
 ├── ingest/                      # offline pipeline
 │   ├── load.ts                  # read docs/portfolio
 │   ├── chunk.ts                 # heading-aware chunking
-│   └── index.ts                 # embed + write LanceDB table
+│   ├── build.ts                 # embed + write LanceDB table (buildIndex)
+│   ├── index.ts                 # `npm run ingest`
+│   ├── notes.ts                 # prep prompt + response parsing (pure)
+│   └── prep.ts                  # `npm run prep`: draft notes / publish a brief
 ├── data/
 │   ├── sample/                  # committed sample corpus
 │   ├── docs/                    # your documentation   (gitignored)
-│   └── portfolio/               # your portfolio       (gitignored)
+│   ├── portfolio/               # your portfolio       (gitignored)
+│   ├── briefs/                  # the live brief + notes (gitignored, indexed)
+│   ├── drafts/                  # prep output awaiting review (gitignored, not indexed)
+│   └── archive/                 # earlier briefs       (gitignored, not indexed)
 └── tests/
     ├── chunk.test.ts            # Vitest
     ├── rag.test.ts              # embed + retrieve ranking
     ├── llm.test.ts              # prompt building
+    ├── notes.test.ts            # prep prompt + response parsing
     ├── stt.test.ts              # audio reassembly + transcript cleanup
     └── app.test.ts              # /, /ask and /voice with faked Whisper, search + Claude
 ```
@@ -371,6 +402,7 @@ https://<machine>.<tailnet>.ts.net  ──HTTPS──►  tailscale serve ──
 | 4 | **Measure the full loop** against the 5-second budget; trim `topK` / context / `max_tokens` | ◻ |
 | 5 | *(Optional)* **TTS** for a spoken reply | ◻ |
 | 6 | *(Optional)* **n8n** auto-reindex flow when docs/portfolio change | ◻ |
+| 7 | **Prep** — `npm run prep` drafts notes for a brief (Claude + web search), reviewed, then published into the index (§5.5) | ✅ done |
 
 ---
 
@@ -410,6 +442,8 @@ So: **custom Fastify service for the real-time path, n8n (optional) for ingestio
 - **Client:** a single HTML page served by the same Fastify server; no separate frontend project. Hold-to-listen by button or a rebindable key (default `Space`).
 - **Embeddings:** local `all-MiniLM-L6-v2` via `@huggingface/transformers` (ONNX). Free, no API key, ~80 MB model cached on first run. Voyage API available as a quality upgrade path.
 - **STT:** local Whisper `base.en` via Transformers.js (chosen over whisper.cpp at step 3: same library as embeddings, no compiling, measured fast enough). Batch transcription on button release; no VAD, no streaming, no API key. Deepgram streaming available as a latency upgrade path.
+
+- **Organisation-specific answers:** researched once per brief by `npm run prep` (Opus 5.5 + web search, reviewed before indexing), never searched live during a question.
 
 **Still open**
 1. **Spoken reply, or text on screen enough?** (TTS adds ~200–500 ms if spoken.)

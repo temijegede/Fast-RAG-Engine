@@ -1,72 +1,13 @@
 /**
- * Offline ingestion: load -> chunk -> embed -> write to the vector store.
+ * CLI entry point for offline ingestion.
  * Run with: npm run ingest
  *
- * Rebuilds the whole index from scratch each time. Re-run it whenever the
- * documents in data/ change, or after changing the embedding model.
+ * The pipeline itself lives in build.ts so other commands (prep --publish)
+ * can rebuild the index without spawning a second process.
  */
-import { connect } from "@lancedb/lancedb";
-import { config } from "../src/config.js";
-import { embed } from "../src/embed.js";
-import { chunkAll } from "./chunk.js";
-import { loadDir } from "./load.js";
+import { buildIndex } from "./build.js";
 
-// How many chunks to embed per model call. Larger batches are faster overall
-// but use more memory; 32 is a safe middle ground for a laptop.
-const BATCH_SIZE = 32;
-
-/**
- * One row in the LanceDB table: the chunk, its metadata, and its vector.
- * A `type` (not `interface`) so it satisfies LanceDB's Record<string, unknown>.
- */
-type IndexRow = {
-  text: string;
-  source: string;
-  section: string;
-  vector: number[];
-};
-
-async function main() {
-  // -------------------------------------------------------------------------
-  // 1. Load documents from every corpus folder
-  // -------------------------------------------------------------------------
-  const docs = (await Promise.all(config.corpus.sources.map(loadDir))).flat();
-  console.log(`Loaded ${docs.length} document(s) from ${config.corpus.sources.join(", ")}`);
-
-  // -------------------------------------------------------------------------
-  // 2. Split documents into chunks (heading-aware, with overlap)
-  // -------------------------------------------------------------------------
-  const chunks = chunkAll(docs);
-  console.log(`Produced ${chunks.length} chunk(s)`);
-  if (chunks.length === 0) {
-    console.log("Nothing to index.");
-    return;
-  }
-
-  // -------------------------------------------------------------------------
-  // 3. Embed chunks in batches and build the table rows
-  // -------------------------------------------------------------------------
-  const rows: IndexRow[] = [];
-  for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-    const batch = chunks.slice(i, i + BATCH_SIZE);
-    const vectors = await embed(batch.map((c) => c.text));
-
-    batch.forEach((c, j) => {
-      // Empty string rather than undefined so LanceDB infers a consistent column type.
-      rows.push({ text: c.text, source: c.source, section: c.section ?? "", vector: vectors[j] });
-    });
-    console.log(`Embedded ${Math.min(i + BATCH_SIZE, chunks.length)}/${chunks.length}`);
-  }
-
-  // -------------------------------------------------------------------------
-  // 4. Write to LanceDB, replacing any previous index
-  // -------------------------------------------------------------------------
-  const db = await connect(config.retrieval.lancedbPath);
-  await db.createTable(config.retrieval.tableName, rows, { mode: "overwrite" });
-  console.log(`Wrote ${rows.length} row(s) to ${config.retrieval.lancedbPath}`);
-}
-
-main().catch((err) => {
+buildIndex().catch((err) => {
   console.error(err);
   process.exit(1);
 });
