@@ -73,6 +73,40 @@ Rules:
 - Output the finished notes only, wrapped in <notes> and </notes>. Put any commentary outside those tags.`;
 
 /**
+ * Added to SYSTEM_PROMPT for a brief built from a job application the author
+ * has already sent (ingest/job-brief.ts). Interviewers question the CV they
+ * were sent, so the notes lead with that CV's evidence and prepare honest
+ * answers about tools it claims through related experience.
+ */
+export const JOB_SYSTEM_ADDENDUM = `This brief is a job application the author has already sent. Besides the advert, it holds the CV the author sent for this role (under "The CV I sent") and any tools that CV lists on the strength of closely related experience (under "Tools my CV lists through related experience"). Interviewers question the CV they were sent, so:
+- In the matching section, lead with the evidence that CV puts forward.
+- After the gaps section, add a section headed "## What I'd say about my CV for <Org>". For each tool listed under "Tools my CV lists through related experience", say plainly what related experience it rests on, using only the context documents and the CV, and add ${CONFIRM_MARKER} how much hands-on use I've had] for each one. If there are none, use the section for the two or three CV claims an interviewer is most likely to probe, and what backs each one.
+- Treat "Why it scored as a fit" as a starting point from an automated scorer, not as fact about the author.`;
+
+/**
+ * Added after JOB_SYSTEM_ADDENDUM when a recruiter hasn't named the employer.
+ * The notes are spoken in interviews, so a guessed employer must never reach
+ * them; guesses go in a separate <candidates> block that is never indexed.
+ */
+export function undisclosedClientAddendum(role: string): string {
+  return `The recruiter has not named the employer (the client). Never name, guess or hint at a specific employer anywhere inside <notes>: the notes are answered aloud in interviews, and naming the wrong company would be a serious mistake. Call it "the client", and the job "the ${role} role". Use these headings instead of the ones above:
+## About the client behind the ${role} role
+## Why the ${role} role interests me
+## How my experience matches the ${role} role
+## Gaps against the ${role} role and how I'm closing them
+## What I'd say about my CV for the ${role} role
+## My questions about the ${role} role and the client
+Name the ${role} role, rather than an organisation, in the first sentence of every section. In "About the client", use only what the recruiter's message says about the client, plus what your research shows about that sector and that kind of company, as general context. In the questions section, include questions to ask the recruiter about the client.
+After </notes>, inside <candidates> and </candidates>, list the companies that fit every clue in the recruiter's message, each with the clues it matches and a source. This list is for the author only and is never indexed. If nothing fits well, say so there.`;
+}
+
+/** The <candidates> block (possible clients for an undisclosed role), or null. */
+export function extractCandidates(text: string): string | null {
+  const match = text.match(/<candidates>([\s\S]*?)<\/candidates>/);
+  return match ? `${match[1].trim()}\n` : null;
+}
+
+/**
  * Build the user turn: every context document in its own tagged block, then
  * the brief. Exported for tests.
  */

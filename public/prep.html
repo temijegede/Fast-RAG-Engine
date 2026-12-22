@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Interview prep · Fast-RAG-Engine</title>
+    <link rel="icon" href="data:," />
+    <!--
+      Interview notes for the job applications in the Job Apply archive.
+      List → one application → draft (one billed call) → edit and fill every
+      [to confirm: …] → publish (it becomes the one live brief). Logic in
+      prep.js; API in src/prep-routes.ts.
+    -->
+    <style>
+      /* ------------------------------------------------------------------ */
+      /* Base (same palette as index.html)                                   */
+      /* ------------------------------------------------------------------ */
+      :root {
+        color-scheme: light dark;
+        --bg: #f7f7f5;
+        --panel: #ffffff;
+        --text: #1d1d1b;
+        --muted: #6b6b66;
+        --border: #deded8;
+        --accent: #2f6fde;
+        --live: #d23c3c;
+        --ok: #2e8b57;
+        --warn: #b7791f;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #17181a;
+          --panel: #202225;
+          --text: #ececea;
+          --muted: #9a9a95;
+          --border: #34363a;
+          --accent: #6b9cf0;
+          --live: #ef6262;
+          --ok: #5cbf85;
+          --warn: #e0a84a;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.5 system-ui, sans-serif;
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 20px 14px 48px;
+        display: grid;
+        gap: 14px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 0 0 8px;
+      }
+      a {
+        color: var(--accent);
+      }
+      section {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px;
+      }
+      button {
+        font: inherit;
+        padding: 7px 14px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .small {
+        font-size: 13px;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .hidden {
+        display: none !important;
+      }
+
+      /* ------------------------------------------------------------------ */
+      /* List                                                                */
+      /* ------------------------------------------------------------------ */
+      .job {
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding: 12px;
+        margin-bottom: 8px;
+      }
+      .job .title {
+        font-weight: 600;
+      }
+      .badges {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 6px;
+      }
+      .badge {
+        font-size: 12px;
+        padding: 1px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+      .badge.live {
+        border-color: var(--ok);
+        color: var(--ok);
+      }
+      .badge.todo,
+      .badge.warn {
+        border-color: var(--warn);
+        color: var(--warn);
+      }
+      .badge.running {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      /* ------------------------------------------------------------------ */
+      /* Detail                                                              */
+      /* ------------------------------------------------------------------ */
+      textarea {
+        width: 100%;
+        min-height: 55vh;
+        font: 14px/1.5 ui-monospace, monospace;
+        padding: 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+      }
+      pre {
+        white-space: pre-wrap;
+        font: 14px/1.5 system-ui, sans-serif;
+        margin: 0;
+      }
+      #message {
+        padding: 10px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+      }
+      #message.error {
+        border-color: var(--live);
+        color: var(--live);
+      }
+      ul {
+        margin: 0;
+        padding-left: 20px;
+      }
+      details summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Interview prep</h1>
+        <a href="/">Ask</a>
+      </header>
+
+      <div id="message" class="hidden" role="status"></div>
+
+      <!-- List of applications -->
+      <div id="list-view">
+        <section>
+          <p id="live-line" class="small"></p>
+          <p class="small muted">
+            Pick an application, draft notes (one Claude call with web search), fill every
+            <code>[to confirm: …]</code>, then publish. Only one set of notes is live at a time.
+          </p>
+        </section>
+        <div id="jobs"></div>
+      </div>
+
+      <!-- One application -->
+      <div id="detail-view" class="hidden">
+        <section>
+          <p class="small"><a href="#">← All applications</a></p>
+          <h2 id="d-title"></h2>
+          <p id="d-facts" class="small muted"></p>
+          <div id="d-badges" class="badges"></div>
+          <p id="d-hint" class="small"></p>
+          <div class="row">
+            <button id="draft" class="primary">Draft notes</button>
+            <button id="activate" class="hidden">Make live again</button>
+          </div>
+          <p id="d-cost" class="small muted"></p>
+        </section>
+
+        <section id="progress" class="hidden">
+          <h2>Drafting…</h2>
+          <p id="elapsed" class="small muted"></p>
+          <ul id="searches" class="small"></ul>
+        </section>
+
+        <section id="editor" class="hidden">
+          <div class="row" style="justify-content: space-between">
+            <h2>Draft notes</h2>
+            <span id="todo" class="small"></span>
+          </div>
+          <textarea id="notes" spellcheck="true"></textarea>
+          <div class="row" style="margin-top: 8px">
+            <button id="next">Next [to confirm]</button>
+            <button id="save">Save</button>
+            <button id="publish" class="primary">Publish</button>
+          </div>
+        </section>
+
+        <section id="live" class="hidden">
+          <h2>Live notes</h2>
+          <pre id="live-notes"></pre>
+        </section>
+
+        <section id="candidates" class="hidden">
+          <details>
+            <summary>Possible clients (unconfirmed, never indexed)</summary>
+            <pre id="candidates-text" class="small"></pre>
+          </details>
+        </section>
+
+        <section id="sources" class="hidden">
+          <details>
+            <summary>Sources the draft cited</summary>
+            <ul id="sources-list" class="small"></ul>
+          </details>
+        </section>
+      </div>
+    </main>
+    <script src="/prep.js" type="module"></script>
+  </body>
+</html>

@@ -77,6 +77,22 @@ export const config = {
     draftsDir: "data/drafts",
     briefsDir: "data/briefs",
     archiveDir: "data/archive",
+    // One JSON record per draft (tokens, searches, cost, sources), plus a
+    // possible-clients list for an unnamed recruiter client. Never indexed.
+    runsDir: "data/prep-runs",
+  },
+
+  jobs: {
+    // The Job Apply Workflow's archive on this machine, read-only. Unset, the
+    // Prep page has no applications to list and `--job` is off.
+    archiveDir: process.env.JOB_ARCHIVE_DIR ?? "",
+    // Tailscale logins allowed to use the Prep page's API (comma-separated).
+    // `tailscale serve` adds the Tailscale-User-Login header; unset, any
+    // device on the tailnet may use it, like the rest of the app.
+    allowedLogins: (process.env.PREP_ALLOWED_LOGINS ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
   },
 } as const;
 

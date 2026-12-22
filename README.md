@@ -107,7 +107,30 @@ npm run prep -- --publish acme          # archives the previous brief, indexes t
   supply becomes a `[to confirm: …]` marker, and `--publish` refuses until they're filled.
 - Only one brief is live at a time; earlier ones move to `data/archive/`.
 - `prep` uses Opus 5.5 by default (`PREP_MODEL`). It's an offline step, so latency
-  doesn't matter there.
+  doesn't matter there. Each draft prints its tokens, searches and estimated cost.
+- `npm run prep -- --activate <name>` makes an earlier, already-reviewed brief live
+  again, without a new draft.
+
+### Job applications and the Prep page
+
+If you also run a job application pipeline that keeps one folder per application
+(`application.json`, `job-description.md`, `cv.md`), point `JOB_ARCHIVE_DIR` at its
+archive. Then:
+
+- **`/prep.html`** lists the applications. Pick one and tap **Draft notes**, read and
+  edit the notes (the **Next [to confirm]** button jumps between markers), then
+  **Publish**. **Make live again** brings back notes you published earlier. It works
+  from a phone through `tailscale serve`.
+- `npm run prep -- --job <job key>` does the same draft from the command line.
+- The brief is built from the folder each time: the role, the fit notes, the advert,
+  and **the CV as sent**, so the notes lead with what that CV claimed.
+- **Recruiter roles with an unnamed employer:** the notes never name or guess the
+  employer. They're built around the role, the sector and the recruiter's clues.
+  Companies that might fit go in a separate list (`data/prep-runs/<name>.candidates.md`)
+  that's shown on the page and never indexed. Once the employer is named in the
+  archive, the page says so and you can re-draft.
+- The archive is only read, never written. Set `PREP_ALLOWED_LOGINS` to limit the
+  page's API to your Tailscale login(s).
 
 ## Commands
 
@@ -118,6 +141,8 @@ npm run prep -- --publish acme          # archives the previous brief, indexes t
 | `npm run ingest` | Rebuild the vector index from `data/` |
 | `npm run search -- "…"` | Show the top chunks for a question (no Claude call) |
 | `npm run prep -- <file>` | Draft notes for a brief; add `--publish <name>` to index them |
+| `npm run prep -- --job <key>` | Draft notes for a job application (`JOB_ARCHIVE_DIR`) |
+| `npm run prep -- --activate <name>` | Make an earlier brief live again |
 | `npm run lint` / `npm run format` | Biome check / format |
 | `npm test` | Unit tests (no API key or network needed) |
 
@@ -133,7 +158,9 @@ credentials are required. [`.env.example`](.env.example) lists them all; the com
 | `LLM_MODEL` / `LLM_EFFORT` | `claude-haiku-5-5` / `low` | The live answer model |
 | `STT_MODEL` | `Xenova/whisper-base.en` | `whisper-tiny.en` is faster, `whisper-small.en` more accurate |
 | `TOP_K` | `5` | Chunks sent to Claude per question |
-| `PREP_MODEL` | `claude-opus-5-5` | Model for `npm run prep` |
+| `PREP_MODEL` | `claude-opus-5-5` | Model for `npm run prep` and the Prep page |
+| `JOB_ARCHIVE_DIR` | – | A job application archive to prep from (read-only); unset turns the Prep page's list off |
+| `PREP_ALLOWED_LOGINS` | – | Comma-separated Tailscale logins allowed to use the Prep page's API |
 
 ## Deployment
 
@@ -153,16 +180,16 @@ server is enough. Details are in `ARCHITECTURE_SPEC.md` §8.5.
 ## Project layout
 
 ```
-public/     browser page: capture, hold-to-listen, key binding, rendering
+public/     browser pages: capture, hold-to-listen, key binding, rendering; prep.html
 src/        hot path: server, routes, stt, embed, rag, llm, pipeline, config
 ingest/     offline: load -> chunk -> embed -> LanceDB; prep (brief -> reviewed notes)
-data/       sample/ (committed) · docs/ portfolio/ briefs/ drafts/ archive/ (gitignored)
+data/       sample/ (committed) · docs/ portfolio/ briefs/ drafts/ archive/ prep-runs/ (gitignored)
 tests/      unit tests (models and Claude faked where needed)
 ```
 
 ## Status and roadmap
 
 Working end to end: voice and text questions, local transcription and retrieval,
-streamed grounded answers, and brief prep. Next on the roadmap is cutting Claude's
+streamed grounded answers, brief prep, and the Prep page for job applications. Next on the roadmap is cutting Claude's
 time to first token (the largest stage). Optional spoken replies (TTS) come after that.
 The full roadmap is in `ARCHITECTURE_SPEC.md` §9.

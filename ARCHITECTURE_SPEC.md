@@ -47,6 +47,7 @@ The full voice loop works end to end: hold-to-listen in Chrome → local Whisper
 
 - ✅ Claude streaming on the text path (§9 step 2): `/ask` streams sources → answer → timings over SSE ([`src/app.ts`](src/app.ts)), cancels Claude when the browser disconnects, and gives clear errors for a missing index or key. SDK upgraded to v1.
 - ✅ Prep (§5.5): `npm run prep` drafts first-person notes for any brief with Claude + web search, for review before indexing; `--publish` swaps it in as the one live brief and rebuilds the index ([`ingest/prep.ts`](ingest/prep.ts)).
+- ✅ Prep page (§5.6): job applications from `JOB_ARCHIVE_DIR` → draft, edit, publish and make live from `/prep.html`; recruiter roles with an unnamed employer never get one named in the notes.
 - ✅ Browser client + local STT (§9 step 3): single page in [`public/`](public/) with tab/mic capture and a hold-to-listen button (mouse, touch, or a rebindable key); `/voice` WebSocket; Whisper `base.en` via Transformers.js ([`src/stt.ts`](src/stt.ts)); `/ask` and `/voice` share one hot path ([`src/pipeline.ts`](src/pipeline.ts)).
 
 **Measured** (11 s spoken question, server limited to 2 CPU cores, sample corpus):
@@ -228,7 +229,28 @@ npm run prep -- --publish <name>
 - **Not indexed until reviewed:** `data/drafts/` and `data/archive/` aren't corpus sources; `data/briefs/` is.
 - **Grounding:** claims about the author may only use facts from the corpus. Where a sentence needs something only the author knows (a motivation, a step they're taking), Claude writes `[to confirm: …]` instead of guessing, and publishing refuses until every marker is filled.
 - **Output shape:** the notes follow the corpus writing rules (one `##` topic per section, organisation named in each heading and first sentence, plain first-person paragraphs), so they retrieve like hand-written files.
-- **API details:** streamed (`messages.stream` + `finalMessage`), `pause_turn` re-sent up to 5 times, `max_uses` caps searches (`PREP_MAX_SEARCHES`, default 8), server-side refusal fallback (`fallbacks: "default"`), and refusal / `max_tokens` stops are reported, never saved as notes. Cited sources and token/search usage are printed at the end.
+- **API details:** streamed (`messages.stream` + `finalMessage`), `pause_turn` re-sent up to 5 times, `max_uses` caps searches (`PREP_MAX_SEARCHES`, default 8), server-side refusal fallback (`fallbacks: "default"`), and refusal / `max_tokens` stops are reported, never saved as notes. Cited sources, token/search usage and an estimated cost are printed at the end and saved to `data/prep-runs/<name>.json`.
+- **One implementation:** the steps live in [`ingest/prep-core.ts`](ingest/prep-core.ts); the CLI ([`ingest/prep.ts`](ingest/prep.ts)) and the Prep page (§5.6) both call it. `--activate <name>` swaps the newest archived copy of a brief back in, without a new draft.
+- **Index freshness:** search opens LanceDB with `readConsistencyInterval: 5`, so a rebuild by another process (`npm run ingest`, a CLI publish) is picked up within 5 s; a publish from the Prep page also drops the cached table at once.
+
+### 5.6 Prep for job applications: the Prep page
+
+A job application pipeline that keeps one folder per approved application (`application.json`, `job-description.md`, `cv.md`) can feed prep directly. `JOB_ARCHIVE_DIR` points at its archive; this app only reads it.
+
+```
+Job Apply archive (read-only)          this app                                  data/
+<year>/<folder>/application.json ──►  ingest/jobs.ts  buildJobBrief  ──►  prep-core draft ──► drafts/job-<key12>.notes.md
+                job-description.md                     jobSystemAddendum                       prep-runs/job-<key12>.json
+                cv.md                                                                          prep-runs/job-<key12>.candidates.md
+                                       public/prep.html ⇄ /api/prep/* (src/prep-routes.ts) ──► publish / activate ──► briefs/
+```
+
+- **The brief** is built fresh from the folder for every draft: role facts, the scorer's fit notes, what a recruiter said, the advert, the CV as sent, and the tools that CV lists through related experience. Headings in the advert and CV are nested two levels down so the brief keeps one `##` per part.
+- **Extra system rules for job briefs** (`JOB_SYSTEM_ADDENDUM`): lead the matching with the CV as sent, add "What I'd say about my CV for <Org>" with an honest basis and a `[to confirm: …]` for each related-experience tool, and treat the fit notes as an automated scorer's view.
+- **Unnamed employer** (a recruiter role whose `recruiter.client_disclosed` is false): `undisclosedClientAddendum` replaces the headings with role-based ones and forbids naming, guessing or hinting at an employer inside `<notes>`, since the notes are answered aloud. Companies that fit the recruiter's clues go in a `<candidates>` block, saved to `prep-runs/<name>.candidates.md`, shown on the page and never indexed. When the archive later records a client (`client_named_at`), the brief says so above the older message, and the page shows "Client named: re-draft".
+- **The page** (`/prep.html`, works on a phone through `tailscale serve`): list → one application → Draft notes (confirm; background job, polled every 3 s, each search shown) → edit in a textarea ("Next [to confirm]" jumps between markers) → Save → Publish (refused with markers left unless confirmed) → Make live again for earlier notes.
+- **API:** `GET /api/prep`, `GET /api/prep/:key`, `POST /api/prep/:key/draft {force?}` (202), `PUT /api/prep/:key/notes {notes}`, `POST /api/prep/:key/publish {force?}`, `POST /api/prep/:key/activate`. One draft at a time; publish and activate one at a time.
+- **Guards:** `PREP_ALLOWED_LOGINS` (when set) checks `tailscale serve`'s `Tailscale-User-Login` header on `/api/prep/*`; every change must be `application/json`, so another site's link or form can't start a billed draft; keys are 40 hex characters and folders come from the archive listing, never from the request.
 
 ---
 
@@ -403,6 +425,7 @@ https://<machine>.<tailnet>.ts.net  ──HTTPS──►  tailscale serve ──
 | 5 | *(Optional)* **TTS** for a spoken reply | ◻ |
 | 6 | *(Optional)* **n8n** auto-reindex flow when docs/portfolio change | ◻ |
 | 7 | **Prep** — `npm run prep` drafts notes for a brief (Claude + web search), reviewed, then published into the index (§5.5) | ✅ done |
+| 8 | **Prep page for job applications** — `/prep.html` and `--job`: briefs built from a job application archive, unnamed-employer rules, draft / edit / publish / make live from a phone (§5.6) | ✅ done (first real draft pending) |
 
 ---
 

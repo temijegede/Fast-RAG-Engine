@@ -7,6 +7,7 @@ import { resolve } from "node:path";
  *   GET /health        -> { ok: true }
  *   GET /ask?q=...     -> Server-Sent Events: sources, answer text, done (with timings)
  *   GET /voice  (WS)   -> hold-to-listen audio in; transcript, sources, answer out
+ *   /prep.html, /api/prep/* -> interview notes for job applications (src/prep-routes.ts)
  */
 import { performance } from "node:perf_hooks";
 import fastifyStatic from "@fastify/static";
@@ -14,9 +15,10 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { config } from "./config.js";
 import { describeError, runQuestion, since } from "./pipeline.js";
+import { type PrepDeps, registerPrepRoutes } from "./prep-routes.js";
 import { SAMPLE_RATE, pcmFromChunks, transcribe } from "./stt.js";
 
-export async function buildApp(): Promise<FastifyInstance> {
+export async function buildApp(opts: { prep?: Partial<PrepDeps> } = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" });
   await app.register(websocket);
 
@@ -25,6 +27,12 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(fastifyStatic, { root: resolve("public") });
 
   app.get("/health", async () => ({ ok: true }));
+
+  registerPrepRoutes(app, {
+    archiveDir: config.jobs.archiveDir,
+    allowedLogins: config.jobs.allowedLogins,
+    ...opts.prep,
+  });
 
   // -------------------------------------------------------------------------
   // GET /ask: typed question -> streamed answer over Server-Sent Events

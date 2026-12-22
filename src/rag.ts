@@ -41,11 +41,18 @@ export class IndexNotBuiltError extends Error {
 let table: Promise<Table> | undefined;
 
 async function openTable(): Promise<Table> {
-  const db = await connect(config.retrieval.lancedbPath);
+  // Check for a newer version of the table at most every few seconds, so a
+  // rebuild (npm run ingest, or a prep publish) is picked up without a restart.
+  const db = await connect(config.retrieval.lancedbPath, { readConsistencyInterval: 5 });
   if (!(await db.tableNames()).includes(config.retrieval.tableName)) {
     throw new IndexNotBuiltError();
   }
   return db.openTable(config.retrieval.tableName);
+}
+
+/** Forget the open table, so the next search reopens it (after this process rebuilt it). */
+export function resetTable(): void {
+  table = undefined;
 }
 
 function getTable(): Promise<Table> {
