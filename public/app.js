@@ -10,6 +10,11 @@
  *   WS  /voice     audio up while held; transcript, sources, answer, timings down
  *   GET /ask?q=    Server-Sent Events, for typed questions
  *
+ * Every question and answer stacks in the session log, which scrolls to the
+ * newest unless you've scrolled up to read. The session is kept in this
+ * browser (it survives a reload) and saved by the server to
+ * data/sessions/<id>.md; Download gives the same Markdown.
+ *
  * All server text is rendered with textContent (never innerHTML).
  */
 
@@ -22,6 +27,8 @@ const MIN_HOLD_MS = 300; // shorter holds are treated as accidental taps
 const MAX_HOLD_MS = 60_000; // matches the server's cap; recording stops on its own after this
 const RELEASE_TAIL_MS = 150; // keep recording briefly after release so the last word isn't clipped
 const KEY_STORAGE = "fast-rag:listen-key"; // localStorage entry for the chosen listen key
+const SESSION_STORAGE = "fast-rag:session"; // localStorage entry for the current session
+const STICK_PX = 60; // within this of the bottom, the log follows new text
 
 // ---------------------------------------------------------------------------
 // Page elements
@@ -38,11 +45,12 @@ const els = {
   rebind: $("rebind"),
   askForm: $("ask-form"),
   askInput: $("ask-input"),
-  heard: $("heard"),
-  answer: $("answer"),
+  hint: $("hint"),
   error: $("error"),
-  sources: $("sources"),
-  timings: $("timings"),
+  log: $("log"),
+  sessionLabel: $("session-label"),
+  download: $("download"),
+  newSession: $("new-session"),
 };
 
 // ---------------------------------------------------------------------------
@@ -68,38 +76,158 @@ const state = {
 };
 
 // ---------------------------------------------------------------------------
-// Output rendering
+// Session: the stacked questions and answers
 // ---------------------------------------------------------------------------
+//
+// A session is { id, startedAt, turns[] }. Each turn is
+// { q, a, via, sources, timings, error, interrupted, done } plus, while on
+// screen, its DOM nodes (not saved). The current turn is the last one.
 
-function clearOutput() {
-  els.heard.textContent = "";
-  els.answer.textContent = "";
-  els.answer.classList.remove("muted");
-  els.error.textContent = "";
-  els.sources.replaceChildren();
-  els.timings.textContent = "";
+/** "2026-12-22-140512-k3f9": local start time + random suffix (the server checks this shape). */
+function newSessionId(now = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+  const suffix = Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+  return `${stamp}-${suffix}`;
 }
 
-/** Grey placeholder text in the answer area. */
-function showHint(text) {
-  els.answer.textContent = text;
-  els.answer.classList.add("muted");
+function loadSession() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SESSION_STORAGE));
+    if (saved?.id && Array.isArray(saved.turns)) return saved;
+  } catch {
+    // corrupt or missing: start fresh
+  }
+  return { id: newSessionId(), startedAt: new Date().toISOString(), turns: [] };
 }
 
-function showSources(sources) {
-  els.sources.replaceChildren(
-    ...sources.map(({ source, section, score }) => {
-      const li = document.createElement("li");
-      li.textContent = `${source}${section ? ` › ${section}` : ""} (${score.toFixed(2)})`;
-      return li;
-    }),
-  );
+const session = loadSession();
+let current = null; // the turn being answered, if any
+
+function saveSession() {
+  const turns = session.turns.map(({ nodes, ...t }) => t);
+  try {
+    localStorage.setItem(SESSION_STORAGE, JSON.stringify({ ...session, turns }));
+  } catch {
+    // storage full: the server copy still has it
+  }
+  renderSessionLabel();
 }
 
-function showTimings(t, stopReason) {
+function renderSessionLabel() {
+  const started = new Date(session.startedAt).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const n = session.turns.length;
+  els.sessionLabel.textContent = `Started ${started} · ${n} question${n === 1 ? "" : "s"}`;
+  els.download.disabled = n === 0;
+  if (n === 0 && !els.log.querySelector(".turn")) {
+    els.log.replaceChildren(
+      el("p", "muted", "Hold the button (or the listen key) while the question is asked."),
+    );
+  }
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/** Run `change`, then keep the log pinned to the bottom if it was already there. */
+function updateLog(change) {
+  const log = els.log;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < STICK_PX;
+  change();
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+/** Build a turn's nodes and add them to the log. */
+function mountTurn(turn) {
+  const nodes = {
+    root: el("div", "turn"),
+    q: el("p", "q"),
+    a: el("div", "a"),
+    err: el("p", "err"),
+    meta: el("div", "meta"),
+  };
+  nodes.root.append(nodes.q, nodes.a, nodes.err, nodes.meta);
+  turn.nodes = nodes;
+  els.log.querySelector(":scope > p.muted")?.remove(); // the empty-log hint
+  els.log.append(nodes.root);
+  renderTurn(turn);
+}
+
+function renderTurn(turn) {
+  const n = turn.nodes;
+  n.q.textContent = turn.q ? `“${turn.q}”` : "Transcribing…";
+  n.q.classList.toggle("muted", !turn.q);
+  n.a.textContent = turn.a;
+  if (turn.interrupted)
+    n.a.append(el("span", "cut", turn.a ? " … (interrupted)" : "(interrupted)"));
+  n.err.textContent = turn.error ?? "";
+  n.meta.replaceChildren();
+  const line = [turn.via, turn.timings].filter(Boolean).join(" · ");
+  if (turn.sources?.length) {
+    const details = el("details");
+    details.append(el("summary", "", line ? `${line} · sources` : "sources"));
+    const list = el("ol");
+    for (const { source, section, score } of turn.sources) {
+      list.append(el("li", "", `${source}${section ? ` › ${section}` : ""} (${score.toFixed(2)})`));
+    }
+    details.append(list);
+    n.meta.append(details);
+  } else if (line) {
+    n.meta.textContent = line;
+  }
+}
+
+/** Start a new turn at the bottom of the log. `q` is null until a spoken question is transcribed. */
+function startTurn(via, q) {
+  interruptCurrent();
+  const turn = {
+    q,
+    a: "",
+    via,
+    sources: [],
+    timings: "",
+    error: null,
+    interrupted: false,
+    done: false,
+  };
+  session.turns.push(turn);
+  current = turn;
+  updateLog(() => mountTurn(turn));
+  return turn;
+}
+
+/** A newer question cancels the answer still streaming: say so on that turn. */
+function interruptCurrent() {
+  if (!current || current.done) return;
+  current.done = true;
+  if (current.q) {
+    current.interrupted = true;
+    renderTurn(current);
+  } else {
+    dropTurn(current); // never got as far as a question
+  }
+  current = null;
+  saveSession();
+}
+
+function dropTurn(turn) {
+  turn.nodes?.root.remove();
+  session.turns = session.turns.filter((t) => t !== turn);
+  if (current === turn) current = null;
+  saveSession();
+}
+
+function timingText(t, stopReason) {
   const parts = [];
   if (t.transcribeMs !== undefined) {
-    parts.push(`${(t.audioMs / 1000).toFixed(1)} s of audio transcribed in ${t.transcribeMs} ms`);
+    parts.push(`${(t.audioMs / 1000).toFixed(1)} s of audio, transcribed in ${t.transcribeMs} ms`);
   } else {
     parts.push(`search ${t.searchMs} ms`);
   }
@@ -107,31 +235,123 @@ function showTimings(t, stopReason) {
   parts.push(`done after ${t.totalMs} ms`);
   if (stopReason === "max_tokens") parts.push("answer was cut off");
   if (stopReason === "refusal") parts.push("Claude declined to answer");
-  els.timings.textContent = parts.join(" · ");
+  return parts.join(" · ");
 }
 
 /** One handler for every server event, whether it came over /voice or /ask. */
 function handleServerEvent(msg) {
+  const turn = current;
   switch (msg.type) {
     case "transcript":
-      els.heard.textContent = `“${msg.text}”`;
+      if (!turn) return;
+      turn.q = msg.text;
+      updateLog(() => renderTurn(turn));
       break;
     case "sources":
-      showSources(msg.sources);
+      if (!turn) return;
+      turn.sources = msg.sources;
       break;
     case "delta":
-      els.answer.textContent += msg.text;
+      if (!turn) return;
+      turn.a += msg.text;
+      updateLog(() => {
+        turn.nodes.a.textContent = turn.a;
+      });
       break;
     case "done":
-      showTimings(msg.timings, msg.stopReason);
+      if (turn) {
+        turn.timings = timingText(msg.timings, msg.stopReason);
+        turn.done = true;
+        updateLog(() => renderTurn(turn));
+        current = null;
+        saveSession();
+      }
       setListenState("idle");
       break;
     case "error":
-      els.error.textContent = msg.message;
-      if (els.heard.textContent === "Transcribing…") els.heard.textContent = "";
+      if (turn?.q) {
+        turn.error = msg.message;
+        turn.done = true;
+        updateLog(() => renderTurn(turn));
+        current = null;
+        saveSession();
+      } else {
+        // Nothing was heard (or no question yet): no turn, just the message.
+        if (turn) dropTurn(turn);
+        els.error.textContent = msg.message;
+      }
       setListenState("idle");
       break;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Session buttons: download, new session
+// ---------------------------------------------------------------------------
+
+/** The session as Markdown: the same shape the server saves. */
+function sessionMarkdown() {
+  const started = new Date(session.startedAt);
+  const lines = [`# Interview session, ${started.toLocaleString()}`, ""];
+  for (const t of session.turns) {
+    if (!t.q) continue;
+    const meta = [t.via, t.interrupted ? "interrupted" : ""].filter(Boolean).join(" · ");
+    lines.push(`## ${t.q.replace(/\s+/g, " ")}`, "", t.a.trim() || t.error || "(no answer)", "");
+    if (meta) lines.push(`_${meta}_`, "");
+  }
+  return lines.join("\n");
+}
+
+els.download.addEventListener("click", () => {
+  const blob = new Blob([sessionMarkdown()], { type: "text/markdown" });
+  const link = el("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `interview-session-${session.id}.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+
+els.newSession.addEventListener("click", () => {
+  if (
+    session.turns.length > 0 &&
+    !confirm("Start a new session? This one stays saved on the server.")
+  ) {
+    return;
+  }
+  interruptCurrent();
+  closeTypedQuestion();
+  send({ type: "cancel" });
+  session.id = newSessionId();
+  session.startedAt = new Date().toISOString();
+  session.turns = [];
+  current = null;
+  els.log.replaceChildren();
+  els.error.textContent = "";
+  els.hint.textContent = "";
+  saveSession();
+  setListenState("idle");
+});
+
+// Closing or reloading the page mid-answer cuts that answer off: record it as
+// interrupted before the connection's own error arrives.
+window.addEventListener("pagehide", () => {
+  closeTypedQuestion();
+  interruptCurrent();
+});
+
+/** Put a saved session back on screen after a reload. */
+function restoreSession() {
+  for (const turn of session.turns) {
+    // Anything still streaming when the page closed was cut off.
+    if (!turn.done) {
+      turn.done = true;
+      turn.interrupted = Boolean(turn.q);
+    }
+    mountTurn(turn);
+  }
+  session.turns = session.turns.filter((t) => t.q);
+  els.log.scrollTop = els.log.scrollHeight;
+  saveSession();
 }
 
 // ---------------------------------------------------------------------------
@@ -281,7 +501,7 @@ function onSamples({ samples, flushed }) {
   if (flushed && state.stopping) {
     state.stopping = false;
     state.recording = false;
-    send({ type: "stop" });
+    send({ type: "stop", session: session.id });
   }
 }
 
@@ -298,7 +518,9 @@ function startHold(by) {
   state.holdStartedAt = performance.now();
   state.maxHoldTimer = setTimeout(() => endHold(by), MAX_HOLD_MS);
 
-  clearOutput();
+  els.error.textContent = "";
+  els.hint.textContent = "";
+  interruptCurrent();
   send({ type: "start" }); // also cancels an answer still streaming
   state.recording = true;
   setListenState("recording");
@@ -313,12 +535,12 @@ function endHold(by) {
     state.recording = false;
     send({ type: "cancel" });
     setListenState("idle");
-    showHint("Hold a little longer: keep it held while the question is asked.");
+    els.hint.textContent = "Hold a little longer: keep it held while the question is asked.";
     return;
   }
 
   setListenState("busy");
-  els.heard.textContent = "Transcribing…";
+  startTurn("spoken", null);
   // Keep capturing for a moment, then ask the worklet for its partial batch;
   // "stop" is sent when that batch arrives (see onSamples).
   const id = state.holdId;
@@ -432,6 +654,11 @@ function connect() {
       cancelHold();
       els.error.textContent = "Lost the connection to the server mid-question.";
     }
+    // A spoken answer still streaming is cut off with the connection.
+    if (current?.via === "spoken") {
+      interruptCurrent();
+      setListenState("idle");
+    }
     updateListenEnabled();
     setTimeout(connect, state.retryMs);
     state.retryMs = Math.min(state.retryMs * 2, 8000);
@@ -461,11 +688,14 @@ els.askForm.addEventListener("submit", (event) => {
 
   closeTypedQuestion();
   send({ type: "cancel" }); // stop any spoken question still being answered
-  clearOutput();
-  els.heard.textContent = `“${q}”`;
+  els.error.textContent = "";
+  els.hint.textContent = "";
+  els.askInput.value = ""; // the question now lives in the log
+  startTurn("typed", q);
   setListenState("busy");
 
-  const es = new EventSource(`/ask?q=${encodeURIComponent(q)}`);
+  const params = new URLSearchParams({ q, session: session.id });
+  const es = new EventSource(`/ask?${params}`);
   state.eventSource = es;
   es.addEventListener("sources", (e) =>
     handleServerEvent({ type: "sources", sources: JSON.parse(e.data) }),
@@ -492,4 +722,5 @@ els.askForm.addEventListener("submit", (event) => {
 
 renderKeyLabel();
 updateListenEnabled();
+restoreSession();
 connect();

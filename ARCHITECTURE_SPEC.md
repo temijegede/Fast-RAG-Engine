@@ -48,6 +48,7 @@ The full voice loop works end to end: hold-to-listen in Chrome → local Whisper
 - ✅ Claude streaming on the text path (§9 step 2): `/ask` streams sources → answer → timings over SSE ([`src/app.ts`](src/app.ts)), cancels Claude when the browser disconnects, and gives clear errors for a missing index or key. SDK upgraded to v1.
 - ✅ Prep (§5.5): `npm run prep` drafts first-person notes for any brief with Claude + web search, for review before indexing; `--publish` swaps it in as the one live brief and rebuilds the index ([`ingest/prep.ts`](ingest/prep.ts)).
 - ✅ Prep page (§5.6): job applications from `JOB_ARCHIVE_DIR` → draft, edit, publish and make live from `/prep.html`; recruiter roles with an unnamed employer never get one named in the notes.
+- ✅ Session log: questions and answers stack in a scrolling log that survives a reload; every answered question is saved to `data/sessions/<id>.md`, and **Download** gives the same Markdown.
 - ✅ Browser client + local STT (§9 step 3): single page in [`public/`](public/) with tab/mic capture and a hold-to-listen button (mouse, touch, or a rebindable key); `/voice` WebSocket; Whisper `base.en` via Transformers.js ([`src/stt.ts`](src/stt.ts)); `/ask` and `/voice` share one hot path ([`src/pipeline.ts`](src/pipeline.ts)).
 
 **Measured** (11 s spoken question, server limited to 2 CPU cores, sample corpus):
@@ -173,7 +174,7 @@ Chrome (localhost:3000)                     Node server (Fastify)
 │ [Speaker | Mic] toggle       │            │ GET /       → public/        │
 │ [ Hold to listen ] button    │──audio────►│ WS  /voice  → whisper → RAG  │
 │ text box (typed question)    │──query────►│ GET /ask    → RAG → Claude   │
-│ answer area (streams in)     │◄─tokens────│                              │
+│ session log (stacks, scrolls)│◄─tokens────│ → data/sessions/<id>.md      │
 └──────────────────────────────┘            └──────────────────────────────┘
 ```
 
@@ -187,7 +188,11 @@ Chrome (localhost:3000)                     Node server (Fastify)
   - Text box for typed questions, which uses `/ask`.
 - **Listen key:** default `Space`, rebindable with "Change key" (press any key; `Esc` cancels) and saved in the browser (`localStorage`). Ignored while typing in the text box.
 - **Key needs focus:** a web page only receives keys while its tab is focused, so the key doesn't work while the call's tab is focused. Keep the app in its own window beside the call. A global shortcut would need a Chrome extension (possible later work).
-- **Output:** the transcript, the answer streaming in, the sources used, and a timings line (transcription, first word, total).
+- **Output: the session log.**
+  - Each question and its answer stack in order, newest at the bottom. Each entry shows the transcript or typed question, the answer streaming in, and a line with how it was asked and its timings (transcription, first word, total). The sources it used fold out under that line.
+  - The log follows new text while you're at the bottom; scroll up to read and it stays put. A question asked while an answer is streaming marks that answer "(interrupted)", as does closing or reloading the page mid-answer.
+  - The session (ID, start time, turns) is kept in `localStorage`, so a reload brings it back. **Download** saves it as Markdown. **New session** starts a fresh log, and the old one stays saved on the server.
+  - **Server copy** ([`src/sessions.ts`](src/sessions.ts)): the page sends its session ID (`/ask?session=`, or `session` in the `/voice` "stop" message). Each answered question, including the part of an interrupted one that was said, is appended to `data/sessions/<id>.md` (`SESSIONS_DIR`): a header with the date and the live notes, then a `## <question>` section with the answer and a meta line. IDs must match `YYYY-MM-DD-HHMMSS-xxxx`, so one can't become a path. `data/sessions/` isn't a corpus source, so a session never feeds back into answers. A write error is logged and never affects the answer.
 - **New question cancels the old one:** pressing again, or asking by text, cancels an answer still streaming.
 - **Reconnects** to the server automatically if the connection drops.
 
@@ -426,6 +431,7 @@ https://<machine>.<tailnet>.ts.net  ──HTTPS──►  tailscale serve ──
 | 6 | *(Optional)* **n8n** auto-reindex flow when docs/portfolio change | ◻ |
 | 7 | **Prep** — `npm run prep` drafts notes for a brief (Claude + web search), reviewed, then published into the index (§5.5) | ✅ done |
 | 8 | **Prep page for job applications** — `/prep.html` and `--job`: briefs built from a job application archive, unnamed-employer rules, draft / edit / publish / make live from a phone (§5.6) | ✅ done (first real draft pending) |
+| 9 | **Session log** — questions and answers stack and scroll; kept across reloads; saved to `data/sessions/` and downloadable as Markdown (§3) | ✅ done |
 
 ---
 

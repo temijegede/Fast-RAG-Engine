@@ -82,6 +82,12 @@ export const config = {
     runsDir: "data/prep-runs",
   },
 
+  sessions: {
+    // Every answered question, one Markdown file per session (src/sessions.ts).
+    // Not a corpus source, so sessions never feed back into answers.
+    dir: process.env.SESSIONS_DIR ?? "data/sessions",
+  },
+
   jobs: {
     // The Job Apply Workflow's archive on this machine, read-only. Unset, the
     // Prep page has no applications to list and `--job` is off.

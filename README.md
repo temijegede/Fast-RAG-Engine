@@ -78,7 +78,13 @@ After that, everything except the Claude call works offline.
   The key only works while the page's tab has focus.
 - **Type instead:** the text box sends the question over `/ask` with no transcription.
 
-Each answer shows its sources and a timing breakdown.
+- **The session log:** questions and answers stack, newest at the bottom, and the log
+  scrolls with each new answer unless you've scrolled up to read. Each entry folds out its
+  sources and timings. A reload keeps the session.
+- **Saved sessions:** every answered question is also saved on the server to
+  `data/sessions/<session>.md`, which is never indexed. Use it afterwards to see what you were
+  asked and to write better notes. **Download** gives the same Markdown, and
+  **New session** starts a fresh log.
 
 ## Writing documents that retrieve well
 
@@ -161,6 +167,7 @@ credentials are required. [`.env.example`](.env.example) lists them all; the com
 | `PREP_MODEL` | `claude-opus-5-5` | Model for `npm run prep` and the Prep page |
 | `JOB_ARCHIVE_DIR` | – | A job application archive to prep from (read-only); unset turns the Prep page's list off |
 | `PREP_ALLOWED_LOGINS` | – | Comma-separated Tailscale logins allowed to use the Prep page's API |
+| `SESSIONS_DIR` | `data/sessions` | Where each session's questions and answers are saved (never indexed) |
 
 ## Deployment
 
@@ -183,7 +190,7 @@ server is enough. Details are in `ARCHITECTURE_SPEC.md` §8.5.
 public/     browser pages: capture, hold-to-listen, key binding, rendering; prep.html
 src/        hot path: server, routes, stt, embed, rag, llm, pipeline, config
 ingest/     offline: load -> chunk -> embed -> LanceDB; prep (brief -> reviewed notes)
-data/       sample/ (committed) · docs/ portfolio/ briefs/ drafts/ archive/ prep-runs/ (gitignored)
+data/       sample/ (committed) · docs/ portfolio/ briefs/ drafts/ archive/ prep-runs/ sessions/ (gitignored)
 tests/      unit tests (models and Claude faked where needed)
 ```
 

@@ -160,21 +160,55 @@
       /* ------------------------------------------------------------------ */
       /* Output                                                              */
       /* ------------------------------------------------------------------ */
-      #heard {
-        font-style: italic;
-      }
-      #answer {
-        white-space: pre-wrap;
-        min-height: 3em;
-      }
-      #error {
+      #error,
+      .turn .err {
         color: var(--live);
       }
-      #sources {
-        margin: 8px 0 0;
-        padding-left: 18px;
+      #hint {
         font-size: 13px;
+        margin: 8px 0 0;
+      }
+
+      /* ------------------------------------------------------------------ */
+      /* Session log: questions and answers stack, newest at the bottom      */
+      /* ------------------------------------------------------------------ */
+      #log {
+        max-height: 60vh;
+        overflow-y: auto;
+        display: grid;
+        gap: 14px;
+        padding-right: 4px;
+      }
+      .turn {
+        border-top: 1px solid var(--border);
+        padding-top: 12px;
+      }
+      .turn:first-child {
+        border-top: none;
+        padding-top: 0;
+      }
+      .turn .q {
+        font-style: italic;
+        margin: 0 0 6px;
+      }
+      .turn .a {
+        white-space: pre-wrap;
+      }
+      .turn .err:empty {
+        display: none;
+      }
+      .turn .meta {
+        font-size: 12px;
         color: var(--muted);
+        margin: 6px 0 0;
+      }
+      .turn .meta ol {
+        margin: 4px 0 0;
+        padding-left: 18px;
+      }
+      .turn .cut {
+        color: var(--muted);
+        font-style: italic;
       }
       #ask-form input {
         flex: 1;
@@ -218,6 +252,8 @@
           <button id="rebind" type="button">Change key</button>
           <span>Works while this tab is focused.</span>
         </div>
+        <p id="hint" class="muted"></p>
+        <p id="error"></p>
       </section>
 
       <!-- 3. Typed question, as an alternative to speaking -->
@@ -228,14 +264,17 @@
         </form>
       </section>
 
-      <!-- 4. What was heard, the answer, and where it came from -->
+      <!-- 4. The session: every question and answer, newest at the bottom -->
       <section>
-        <h2>Answer</h2>
-        <p id="heard" class="muted"></p>
-        <div id="answer" class="muted">Hold the button (or the listen key) while the question is asked.</div>
-        <p id="error"></p>
-        <ol id="sources"></ol>
-        <p id="timings" class="muted" style="font-size: 13px; margin-bottom: 0"></p>
+        <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+          <h2 style="margin: 0">Session</h2>
+          <div class="row">
+            <span id="session-label" class="muted" style="font-size: 13px"></span>
+            <button id="download" type="button">Download</button>
+            <button id="new-session" type="button">New session</button>
+          </div>
+        </div>
+        <div id="log" aria-live="polite"></div>
       </section>
     </main>
 
