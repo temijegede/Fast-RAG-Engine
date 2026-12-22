@@ -5,7 +5,8 @@ import { resolve } from "node:path";
  *
  *   GET /              -> the browser client (public/index.html)
  *   GET /health        -> { ok: true }
- *   GET /ask?q=...     -> Server-Sent Events: sources, answer text, done (with timings)
+ *   GET /ask?q=...     -> Server-Sent Events: sources, answer text, done (with timings);
+ *                         &session=<id> also saves the answer (src/sessions.ts)
  *   GET /voice  (WS)   -> hold-to-listen audio in; transcript, sources, answer out
  *   /prep.html, /api/prep/* -> interview notes for job applications (src/prep-routes.ts)
  */
@@ -13,13 +14,24 @@ import { performance } from "node:perf_hooks";
 import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
+import { liveNames } from "../ingest/prep-core.js";
 import { config } from "./config.js";
 import { describeError, runQuestion, since } from "./pipeline.js";
 import { type PrepDeps, registerPrepRoutes } from "./prep-routes.js";
+import { type SessionLog, type SessionTurn, makeSessionLog } from "./sessions.js";
 import { SAMPLE_RATE, pcmFromChunks, transcribe } from "./stt.js";
 
-export async function buildApp(opts: { prep?: Partial<PrepDeps> } = {}): Promise<FastifyInstance> {
+export async function buildApp(
+  opts: { prep?: Partial<PrepDeps>; sessions?: SessionLog } = {},
+): Promise<FastifyInstance> {
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" });
+  const sessions =
+    opts.sessions ??
+    makeSessionLog({
+      dir: config.sessions.dir,
+      liveNotes: liveNames,
+      onError: (err) => app.log.warn({ err }, "couldn't save the session"),
+    });
   await app.register(websocket);
 
   // Serves public/ at "/" (index.html, app.js, recorder-worklet.js).
@@ -45,7 +57,8 @@ export async function buildApp(opts: { prep?: Partial<PrepDeps> } = {}): Promise
   //   event: error    data: { message }                     instead of done, on failure
   app.get("/ask", async (request, reply) => {
     const start = performance.now();
-    const q = (request.query as { q?: string }).q?.trim();
+    const { q: rawQ, session } = request.query as { q?: string; session?: string };
+    const q = rawQ?.trim();
     if (!q) {
       return reply.code(400).send({ error: "missing ?q=" });
     }
@@ -69,21 +82,30 @@ export async function buildApp(opts: { prep?: Partial<PrepDeps> } = {}): Promise
       if (!res.writableEnded) cancel.abort();
     });
 
+    const turn = newTurn(q, "typed");
     try {
       const { timings, ...result } = await runQuestion(
         q,
         {
-          onSources: (sources) => send("sources", sources),
-          onText: (delta) => send(null, { delta }),
+          onSources: (sources) => {
+            turn.sources = sources;
+            send("sources", sources);
+          },
+          onText: (delta) => {
+            turn.answer += delta;
+            send(null, { delta });
+          },
         },
         cancel.signal,
         start,
       );
       request.log.info({ q, timings, ...result }, "answered");
       send("done", { stopReason: result.stopReason, timings, tokens: result });
+      await sessions.record(session, turn);
     } catch (err) {
       if (cancel.signal.aborted) {
         request.log.info({ q, afterMs: since(start) }, "client disconnected; answer cancelled");
+        if (turn.answer) await sessions.record(session, { ...turn, interrupted: true });
         return;
       }
       request.log.error(err);
@@ -137,7 +159,7 @@ export async function buildApp(opts: { prep?: Partial<PrepDeps> } = {}): Promise
       }
 
       // Control messages.
-      let msg: { type?: string };
+      let msg: { type?: string; session?: string };
       try {
         msg = JSON.parse(data.toString());
       } catch {
@@ -160,7 +182,9 @@ export async function buildApp(opts: { prep?: Partial<PrepDeps> } = {}): Promise
           resetAudio();
           current?.abort();
           current = new AbortController();
-          void answerUtterance(audio, current.signal, send, request.log);
+          void answerUtterance(audio, current.signal, send, request.log, (turn) =>
+            sessions.record(msg.session, turn),
+          );
           break;
         }
       }
@@ -195,10 +219,12 @@ async function answerUtterance(
   signal: AbortSignal,
   send: (msg: Record<string, unknown>) => void,
   log: FastifyInstance["log"],
+  save: (turn: SessionTurn) => Promise<void>,
 ): Promise<void> {
   const start = performance.now(); // the user's wait starts at button release
   const audioMs = Math.round((audio.length / SAMPLE_RATE) * 1000);
 
+  let turn: SessionTurn | undefined;
   if (audio.length < config.stt.minSeconds * SAMPLE_RATE) {
     send({ type: "error", message: "Too short: hold the button while the question is asked." });
     return;
@@ -217,13 +243,21 @@ async function answerUtterance(
       return;
     }
     send({ type: "transcript", text });
+    turn = newTurn(text, "spoken");
+    const t = turn;
 
     // 2. Search + answer, exactly as for a typed question.
     const { timings, ...result } = await runQuestion(
       text,
       {
-        onSources: (sources) => send({ type: "sources", sources }),
-        onText: (delta) => send({ type: "delta", text: delta }),
+        onSources: (sources) => {
+          t.sources = sources;
+          send({ type: "sources", sources });
+        },
+        onText: (delta) => {
+          t.answer += delta;
+          send({ type: "delta", text: delta });
+        },
       },
       signal,
       start,
@@ -231,9 +265,19 @@ async function answerUtterance(
     const allTimings = { audioMs, transcribeMs, ...timings };
     log.info({ q: text, timings: allTimings, ...result }, "answered (voice)");
     send({ type: "done", stopReason: result.stopReason, timings: allTimings, tokens: result });
+    await save(t);
   } catch (err) {
-    if (signal.aborted) return; // cancelled by the user; nothing to report
+    if (signal.aborted) {
+      // Cancelled by a newer question: keep what was said so far.
+      if (turn?.answer) await save({ ...turn, interrupted: true });
+      return;
+    }
     log.error(err);
     send({ type: "error", message: describeError(err) });
   }
+}
+
+/** An empty session turn for this question, filled in as the answer streams. */
+function newTurn(question: string, via: SessionTurn["via"]): SessionTurn {
+  return { question, answer: "", via, interrupted: false, sources: [], at: new Date() };
 }

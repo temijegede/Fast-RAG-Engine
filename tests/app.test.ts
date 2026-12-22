@@ -34,6 +34,7 @@ vi.mock("../src/stt.js", async (importOriginal) => ({
 }));
 
 const { buildApp } = await import("../src/app.js");
+import type { SessionTurn } from "../src/sessions.js";
 const { search, IndexNotBuiltError } = await import("../src/rag.js");
 const { answer } = await import("../src/llm.js");
 const { transcribe } = await import("../src/stt.js");
@@ -56,14 +57,26 @@ function parseSse(body: string) {
 
 let app: Awaited<ReturnType<typeof buildApp>>;
 
+/** What the routes asked the session log to save, instead of writing data/sessions/. */
+const recorded: Array<{ session: string | undefined; turn: SessionTurn }> = [];
+
 beforeAll(async () => {
   process.env.NODE_ENV = "test"; // quiet the request logger
-  app = await buildApp();
+  app = await buildApp({
+    sessions: {
+      record: async (session, turn) => {
+        recorded.push({ session, turn });
+      },
+    },
+  });
 });
 
 afterAll(() => app.close());
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  recorded.length = 0;
+});
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -97,6 +110,19 @@ describe("GET /ask", () => {
     );
   });
 
+  it("hands the answered question to the session log, with its session ID", async () => {
+    await app.inject({ url: "/ask?q=what%20do%20you%20write&session=2026-12-22-140512-k3f9" });
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].session).toBe("2026-12-22-140512-k3f9");
+    expect(recorded[0].turn).toMatchObject({
+      question: "what do you write",
+      answer: "Hello world",
+      via: "typed",
+      interrupted: false,
+      sources: [{ source: "skills.md", section: "Skills", score: 0.8 }],
+    });
+  });
+
   it("sends a clear error when the index hasn't been built", async () => {
     vi.mocked(search).mockRejectedValueOnce(new IndexNotBuiltError());
 
@@ -118,7 +144,7 @@ type VoiceMessage = { type: string } & Record<string, unknown>;
  * Open /voice and play one held-button utterance of silence lasting `seconds`,
  * as the browser would: start, audio chunks, stop. Collects replies until done/error.
  */
-async function askByVoice(seconds: number): Promise<VoiceMessage[]> {
+async function askByVoice(seconds: number, session?: string): Promise<VoiceMessage[]> {
   const ws = await app.injectWS("/voice");
   const messages: VoiceMessage[] = [];
   const finished = new Promise<void>((resolve) => {
@@ -135,7 +161,7 @@ async function askByVoice(seconds: number): Promise<VoiceMessage[]> {
   // Two chunks, split mid-sample, to check the server reassembles them correctly.
   ws.send(bytes.subarray(0, 1001));
   ws.send(bytes.subarray(1001));
-  ws.send(JSON.stringify({ type: "stop" }));
+  ws.send(JSON.stringify({ type: "stop", session }));
 
   await finished;
   ws.terminate();
@@ -167,6 +193,15 @@ describe("WS /voice", () => {
 
     // The transcript, not the audio, is what reaches search and Claude.
     expect(search).toHaveBeenCalledWith("what do you write");
+  });
+
+  it("hands a spoken question and its answer to the session log", async () => {
+    await askByVoice(1, "2026-12-22-140512-k3f9");
+    await vi.waitFor(() => expect(recorded).toHaveLength(1));
+    expect(recorded[0]).toMatchObject({
+      session: "2026-12-22-140512-k3f9",
+      turn: { question: "what do you write", answer: "Hello world", via: "spoken" },
+    });
   });
 
   it("rejects an accidental tap without transcribing", async () => {
