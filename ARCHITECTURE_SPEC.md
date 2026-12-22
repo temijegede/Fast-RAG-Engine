@@ -203,10 +203,10 @@ Chrome (localhost:3000)                     Node server (Fastify)
 
 ### 5.4 Prompt shape (grounding)
 
-- **System:** "You answer only from the provided context. The user is speaking, so expect transcription noise and fix obvious errors. If the context doesn't contain the answer, say so briefly. Be concise and conversational."
-- **Context:** the retrieved chunks, each tagged with its source.
-- **User:** the transcribed question.
-- If nothing is retrieved, the context says "(no matching documents)" so Claude says it doesn't know instead of guessing. *(Implemented in [`src/llm.ts`](src/llm.ts).)*
+- **System:** Claude is the candidate in a live interview and answers the question aloud, in the first person. The retrieved chunks are "your own notes": it draws on them but never mentions notes, documents, a CV or "the context". The answer runs 30–60 seconds spoken, plain sentences with no formatting, and a "tell me about a time" question gets one concrete story. It states only facts that are in the notes. When the notes don't cover a question, it says plainly that it hasn't done that directly and bridges to the closest experience. It never says "that isn't mentioned". It never names an employer the notes call "the client". There's no opener, summary or offer of help. Obvious transcription errors are fixed silently.
+- **User:** `<notes>` with the numbered chunks under their headings (no file names, so nothing invites "according to my CV"), then "The interviewer asks: …".
+- If nothing is retrieved, the notes say "(nothing in your notes about this)", so the answer bridges honestly instead of inventing facts.
+- The system prompt is marked for caching; it's near Haiku 5.5's 512-token minimum, and below it the marker is ignored. *(Implemented in [`src/llm.ts`](src/llm.ts).)*
 
 ### 5.5 Prep: briefs → notes (offline, one billed call per brief)
 
